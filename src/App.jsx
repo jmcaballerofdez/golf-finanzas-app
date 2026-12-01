@@ -5877,7 +5877,6 @@ function PanelVentas({ flat, entidad }) {
    que la importación diaria (21:00, o «Actualizar ahora» en Ventas) escribe, esta pantalla se recalcula.
    Es información solo para el superadmin: no se mezcla con informes ni con el PDF del panel de ventas. */
 const BN_FAMILIAS = [
-  { id: "cuotas", nombre: "Cuotas sociales", es: (f, s) => f === "CUOTAS" && s.includes("CUOTA MENSUAL SOCIAL") },
   { id: "gfs", nombre: "Green fees", es: (f, s) => s.startsWith("GFS") },
   { id: "alq", nombre: "Alquileres", es: (f, s) => s.startsWith("ALQUILERES") },
   { id: "inf", nombre: "Academia · escuela infantil", es: (f, s) => s.includes("ESCUELA INFANTIL") },
@@ -6159,7 +6158,6 @@ function BonusView({ tenantId }) {
 /* ---------------- Bonus por familia (20 % de lo que se supera al año anterior) ---------------- */
 const BONUS_PORC = 0.2;
 const BONUS_FAMILIAS = [
-  ["Cuotas sociales", (l) => vgNorm(l.s).trim() === "cuota mensual social"],
   ["Green fees", (l) => vgNorm(l.s).trim().startsWith("gfs") && !vgNorm(l.s).includes("recarga")],
   ["Alquileres", (l) => ["alquileres", "alquileres mensuales"].includes(vgNorm(l.s).trim())],
   ["Academia (escuela infantil)", (l) => vgNorm(l.f).trim() === "academia" && vgNorm(l.s).trim() === "escuela infantil"],
