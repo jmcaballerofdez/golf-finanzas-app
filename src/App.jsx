@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { db, auth, storage, leerTicketIA } from "./firebase";
+import { db, auth, storage, leerTicketIA, actualizarVentasAhora } from "./firebase";
+import { pdfVentas } from "./pdfVentas";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
 import {
   collection,
@@ -17,7 +18,7 @@ import {
 } from "firebase/firestore";
 import { onAuthStateChanged, signOut, signInWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
-import { BookOpen,
+import { Award, BookOpen,
   LayoutDashboard,
   Receipt,
   Wallet,
@@ -319,7 +320,7 @@ const GOLFB_APPS = [
 
 function Sidebar({ active, setActive, onLogout, userEmail, esSuper }) {
   const items = [
-    ...(esSuper ? [{ id: "mi_agenda", label: "Mi agenda", icon: Calendar }, { id: "mi_tareas", label: "Mis tareas", icon: ClipboardCheck }, { id: "diario", label: "Diario", icon: BookOpen }] : []),
+    ...(esSuper ? [{ id: "mi_agenda", label: "Mi agenda", icon: Calendar }, { id: "mi_tareas", label: "Mis tareas", icon: ClipboardCheck }, { id: "diario", label: "Diario", icon: BookOpen }, { id: "bonus", label: "Bonus", icon: Award }] : []),
     { id: "resumen", label: "Resumen", icon: LayoutDashboard },
     { id: "transacciones", label: "Transacciones", icon: Receipt },
     { id: "informes", label: "Informes", icon: FileText },
@@ -5620,7 +5621,8 @@ function vgPlanImport(filas, meses) {
 const PV_COLORES = ["#1F6B4A", "#C6A253", "#3B6EA5", "#B5523B", "#7A5C99", "#4A9A9A", "#8C8C3A", "#C27BA0", "#6B7B8C", "#A0522D"];
 const PV_MESES_CORTO = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 
-function PanelVentas({ flat }) {
+function PanelVentas({ flat, entidad }) {
+  const [generandoPdf, setGenerandoPdf] = useState(false);
   const R = (x) => Math.round(x * 100) / 100;
   const k = (v) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : v);
   const pctTxt = (a, b) => (b ? `${a - b >= 0 ? "+" : ""}${(((a - b) / Math.abs(b)) * 100).toFixed(1).replace(".", ",")} %` : "—");
@@ -5631,7 +5633,9 @@ function PanelVentas({ flat }) {
     const hoy = new Date();
     const ymHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
     // Solo meses completos: el mes en curso se deja fuera para no falsear las tendencias.
-    const lineas = flat.filter((l) => l.d.slice(0, 7) < ymHoy);
+    // Familias que no se muestran en este panel: Restauración, Pro Shop y clases Pro (Academia Pro).
+    const excluida = (l) => /restauraci|pro ?shop|clases? pro|academia pro/.test(vgNorm(l.f));
+    const lineas = flat.filter((l) => l.d.slice(0, 7) < ymHoy && !excluida(l));
     if (!lineas.length) return null;
     const porMes = {};
     lineas.forEach((l) => { const ym = l.d.slice(0, 7); porMes[ym] = (porMes[ym] || 0) + l.t; });
@@ -5721,8 +5725,20 @@ function PanelVentas({ flat }) {
     </div>
   );
   const hasta = `${PV_MESES_CORTO[A.corte - 1].toLowerCase()} ${A.anioAct}`;
+  // PDF del panel: solo ventas del TPV, sin nada del bonus.
+  const descargarPdf = async () => {
+    if (generandoPdf) return;
+    setGenerandoPdf(true);
+    try {
+      const { doc, nombre } = await pdfVentas({ A, fmtEUR, entidad });
+      doc.save(nombre);
+    } catch (e) {
+      window.alert("No se pudo generar el PDF: " + (e && e.message ? e.message : "error desconocido"));
+    }
+    setGenerandoPdf(false);
+  };
   const tablaMov = (filas, titulo) => (
-    <div style={{ flex: "1 1 320px", minWidth: 0 }}>
+    <div style={{ minWidth: 0, overflowX: "auto" }}>
       <div style={{ fontWeight: 700, color: theme.ink, fontSize: 13.5, marginBottom: 4 }}>{titulo}</div>
       <table style={{ width: "100%", borderCollapse: "collapse" }}>
         <thead><tr><th style={th}>Producto</th><th style={{ ...th, ...r }}>{A.anioAct - 1}</th><th style={{ ...th, ...r }}>{A.anioAct}</th><th style={{ ...th, ...r }}>Dif.</th></tr></thead>
@@ -5743,8 +5759,13 @@ function PanelVentas({ flat }) {
 
   return (
     <>
-      <div style={{ fontSize: 12.5, color: theme.inkSoft, marginBottom: 12 }}>
-        Ventas reales del TPV (no es contabilidad). Solo meses completos, hasta {PV_MESES_CORTO[Number(A.ultimo.slice(5)) - 1].toLowerCase()} {A.ultimo.slice(0, 4)}; el mes en curso no se cuenta. No depende de los filtros de fecha de las otras pestañas.
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
+        <div style={{ fontSize: 12.5, color: theme.inkSoft, flex: "1 1 320px" }}>
+          Ventas reales del TPV (no es contabilidad). Solo meses completos, hasta {PV_MESES_CORTO[Number(A.ultimo.slice(5)) - 1].toLowerCase()} {A.ultimo.slice(0, 4)}; el mes en curso no se cuenta. No depende de los filtros de fecha de las otras pestañas.
+        </div>
+        <button onClick={descargarPdf} disabled={generandoPdf} style={{ padding: "8px 14px", borderRadius: 10, border: `1px solid ${theme.pine}`, background: "#fff", color: theme.pine, fontWeight: 600, fontSize: 13, cursor: generandoPdf ? "wait" : "pointer" }}>
+          {generandoPdf ? "Generando PDF…" : "⬇ Descargar PDF"}
+        </button>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12, marginBottom: 16 }}>
         {kpi(`${A.anioAct} hasta ${hasta}`, fmtEUR(A.ytdAct), `${pctTxt(A.ytdAct, A.ytdAnt)} vs mismo periodo ${A.anioAct - 1} (${fmtEUR(A.ytdAnt)})`, colorDif(A.ytdAct - A.ytdAnt))}
@@ -5841,12 +5862,297 @@ function PanelVentas({ flat }) {
             </tbody>
           </table>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 20 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 520px), 1fr))", gap: 20 }}>
           {tablaMov(A.suben, "Productos que más suben")}
           {tablaMov(A.bajan, "Productos que más bajan")}
         </div>
       </Card>
     </>
+  );
+}
+
+/* ------------------------------- Bonus (solo superadmin) -------------------------------
+   Bonus del Director-Gerente: porcentaje sobre lo que cada familia de ventas supera al año anterior,
+   sobre el Total con IVA del TPV de Golf Ciudad Real (ventas_gcr). Se lee en tiempo real: cada vez
+   que la importación diaria (21:00, o «Actualizar ahora» en Ventas) escribe, esta pantalla se recalcula.
+   Es información solo para el superadmin: no se mezcla con informes ni con el PDF del panel de ventas. */
+const BN_FAMILIAS = [
+  { id: "cuotas", nombre: "Cuotas sociales", es: (f, s) => f === "CUOTAS" && s.includes("CUOTA MENSUAL SOCIAL") },
+  { id: "gfs", nombre: "Green fees", es: (f, s) => s.startsWith("GFS") },
+  { id: "alq", nombre: "Alquileres", es: (f, s) => s.startsWith("ALQUILERES") },
+  { id: "inf", nombre: "Academia · escuela infantil", es: (f, s) => s.includes("ESCUELA INFANTIL") },
+  { id: "bolas", nombre: "Bolas y uso de prácticas", es: (f, s) => s.startsWith("BOLAS DE PRACTICAS") || s.startsWith("USO PRACTICAS") },
+];
+const BN_CLAVE = "golfb_bonus_ajustes";
+const bnMay = (v) => String(v || "").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+const bnMeses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const bnMesesC = ["E", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+
+function bnCalcular(lineas, anio, ids) {
+  const fam = (l) => BN_FAMILIAS.find((x) => x.es(bnMay(l.f), bnMay(l.s)));
+  const L = [];
+  lineas.forEach((l) => {
+    const f = fam(l);
+    if (f && ids.includes(f.id)) L.push({ ...l, fam: f.id, y: Number(l.d.slice(0, 4)), mm: Number(l.d.slice(5, 7)), dd: Number(l.d.slice(8, 10)), t: Number(l.t || 0) });
+  });
+  const dAct = L.filter((l) => l.y === anio);
+  if (dAct.length === 0) return null;
+  const corte = dAct.reduce((m, l) => (l.d > m ? l.d : m), "0000-00-00");
+  const cm = Number(corte.slice(5, 7)), cd = Number(corte.slice(8, 10));
+  const lcm = L.filter((l) => l.mm === cm);
+  const actualMensual = dAct.filter((l) => l.mm === cm).every((l) => l.m);
+  const antMensual = L.filter((l) => l.y === anio - 1 && l.mm === cm).some((l) => l.m);
+  // Mes de corte: solo entra en la comparación "mismo tramo" si ambos años tienen detalle diario (o ambos mensual completo)
+  const mesCorteComparable = actualMensual ? true : !antMensual;
+  const entraTramo = (l) => l.mm < cm || (l.mm === cm && mesCorteComparable && (l.m || l.dd <= cd));
+  const filas = BN_FAMILIAS.filter((f) => ids.includes(f.id)).map((f) => {
+    const mine = L.filter((l) => l.fam === f.id);
+    const sum = (arr) => arr.reduce((s, l) => s + l.t, 0);
+    const act = mine.filter((l) => l.y === anio), ant = mine.filter((l) => l.y === anio - 1);
+    const tot26 = sum(act), tot25 = sum(ant);
+    const tr26 = sum(act.filter(entraTramo)), tr25 = sum(ant.filter(entraTramo));
+    return { f, tot26, tot25, tr26, tr25 };
+  });
+  // Acumulado mensual de las familias elegidas (para el gráfico)
+  const acum = (y) => {
+    let s = 0;
+    const r = [];
+    for (let m = 1; m <= 12; m++) {
+      const v = L.filter((l) => l.y === y && l.mm === m).reduce((t, l) => t + l.t, 0);
+      const hay = L.some((l) => l.y === y && l.mm === m);
+      s += v;
+      r.push(hay || (y === anio - 1) ? s : null);
+    }
+    return r;
+  };
+  return { corte, cm, cd, mesCorteComparable, filas, acum26: acum(anio).map((v, i) => (i + 1 <= cm ? v : null)), acum25: acum(anio - 1) };
+}
+
+function BonusView({ tenantId }) {
+  const hoy = new Date();
+  const anio = hoy.getFullYear();
+  const [meses, setMeses] = useState(null);
+  const [error, setError] = useState("");
+  const [aj, setAj] = useState(() => {
+    try {
+      const j = JSON.parse(localStorage.getItem(BN_CLAVE) || "null");
+      if (j && typeof j.pct === "number" && Array.isArray(j.ids)) return j;
+    } catch (e) {}
+    return { pct: 20, ids: BN_FAMILIAS.map((f) => f.id) };
+  });
+  useEffect(() => {
+    try { localStorage.setItem(BN_CLAVE, JSON.stringify(aj)); } catch (e) {}
+  }, [aj]);
+
+  useEffect(() => {
+    if (!tenantId) return;
+    return onSnapshot(
+      collection(db, `clubes/${tenantId}/ventas_gcr`),
+      (snap) => { setMeses(snap.docs.map((d) => ({ ...d.data(), id: d.id }))); setError(""); },
+      (e) => setError("No se pudieron leer las ventas: " + (e && e.message ? e.message : "error"))
+    );
+  }, [tenantId]);
+
+  const lineas = useMemo(() => (meses || []).flatMap((d) => d.lineas || []), [meses]);
+  const R = useMemo(() => (meses ? bnCalcular(lineas, anio, aj.ids) : null), [lineas, meses, anio, aj.ids]);
+  const p = (aj.pct || 0) / 100;
+  const mas = (x) => Math.max(0, x);
+
+  const resumen = useMemo(() => {
+    if (!R) return null;
+    const filas = R.filas.map((r) => {
+      const dif = r.tot26 - r.tot25; // acumulado de este año frente al año anterior completo
+      const difTramo = r.tr26 - r.tr25; // mismo tramo del año anterior
+      return { ...r, dif, bonusHoy: p * mas(dif), difTramo, bonusRitmo: p * mas(difTramo), pctCumplido: r.tot25 ? (r.tot26 / r.tot25) * 100 : null, falta: mas(r.tot25 - r.tot26) };
+    });
+    return { filas, bonusHoy: filas.reduce((s, r) => s + r.bonusHoy, 0), bonusRitmo: filas.reduce((s, r) => s + r.bonusRitmo, 0) };
+  }, [R, p]);
+
+  const cambiarFam = (id) => setAj((a) => ({ ...a, ids: a.ids.includes(id) ? a.ids.filter((x) => x !== id) : [...a.ids, id] }));
+  const [pdfOcupado, setPdfOcupado] = useState(false);
+
+  const descargarPDF = async () => {
+    if (!resumen || pdfOcupado) return;
+    setPdfOcupado(true);
+    try {
+      const { jsPDF } = await import("jspdf");
+      const doc = new jsPDF({ unit: "pt", format: "a4" });
+      const W = 595, M = 48;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(20); doc.setTextColor(27, 61, 46);
+      doc.text("Mi bonus de ventas", M, 64);
+      doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(110, 116, 110);
+      doc.text(`Golf Ciudad Real C.D. · ${anio} frente a ${anio - 1} · datos hasta el ${R.corte.split("-").reverse().join("/")} · ${aj.pct} % sobre total con IVA`, M, 82);
+      doc.setDrawColor(200, 190, 160); doc.line(M, 92, W - M, 92);
+      const caja = (x, tit, val, sub) => {
+        doc.setFontSize(9); doc.setTextColor(110, 116, 110); doc.text(tit.toUpperCase(), x, 118);
+        doc.setFont("helvetica", "bold"); doc.setFontSize(20); doc.setTextColor(27, 61, 46); doc.text(val, x, 144);
+        doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(110, 116, 110); doc.text(sub, x, 160);
+      };
+      const e = (n) => new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 }).format(Math.round(n)) + " €";
+      caja(M, "Bonus a día de hoy", e(resumen.bonusHoy), `acumulado ${anio} vs ${anio - 1} completo`);
+      caja(M + 250, "Si el resto del año repite " + (anio - 1), e(resumen.bonusRitmo), "por el ritmo del mismo tramo");
+      let y = 200;
+      const cols = [M, 190, 290, 380, 470];
+      doc.setFontSize(8.5); doc.setTextColor(110, 116, 110); doc.setFont("helvetica", "bold");
+      ["FAMILIA", `${anio - 1} COMPLETO`, `${anio} A HOY`, "DIFERENCIA", "BONUS"].forEach((t, i) => doc.text(t, i === 0 ? cols[i] : cols[i] + 70, y, i === 0 ? {} : { align: "right" }));
+      doc.line(M, y + 6, W - M, y + 6); y += 24;
+      doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(28, 33, 30);
+      resumen.filas.forEach((r) => {
+        doc.text(r.f.nombre, cols[0], y);
+        [e(r.tot25), e(r.tot26), (r.dif >= 0 ? "+" : "") + e(r.dif), e(r.bonusHoy)].forEach((t, i) => doc.text(t, cols[i + 1] + 70, y, { align: "right" }));
+        y += 22;
+      });
+      doc.line(M, y - 8, W - M, y - 8);
+      doc.setFont("helvetica", "bold");
+      doc.text("Total", cols[0], y + 6);
+      doc.text(e(resumen.bonusHoy), cols[4] + 70, y + 6, { align: "right" });
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(110, 116, 110);
+      doc.text("Documento personal. Cada familia cuenta solo si supera el año anterior; las familias que bajan no restan.", M, 790);
+      doc.save(`Mi_bonus_${anio}.pdf`);
+    } catch (e) {
+      window.alert("No se pudo generar el PDF: " + (e && e.message ? e.message : "error"));
+    }
+    setPdfOcupado(false);
+  };
+
+  const GraficoAcum = ({ a, b }) => {
+    const Wd = 760, H = 220, pl = 52, pr = 12, pt = 14, pb = 26;
+    const max = Math.max(1, ...a.filter((v) => v != null), ...b.filter((v) => v != null));
+    const x = (i) => pl + ((Wd - pl - pr) * i) / 11;
+    const y = (v) => pt + (H - pt - pb) * (1 - v / max);
+    const trazo = (arr) => arr.map((v, i) => (v == null ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean).join(" ");
+    return (
+      <svg viewBox={`0 0 ${Wd} ${H}`} style={{ width: "100%", height: "auto" }}>
+        {[0, 0.25, 0.5, 0.75, 1].map((g) => (
+          <g key={g}>
+            <line x1={pl} x2={Wd - pr} y1={y(max * g)} y2={y(max * g)} stroke={theme.border} />
+            <text x={pl - 6} y={y(max * g) + 3} textAnchor="end" fontSize="10" fill={theme.inkSoft}>{max * g >= 1000 ? Math.round((max * g) / 1000) + "k" : Math.round(max * g)}</text>
+          </g>
+        ))}
+        {bnMesesC.map((m, i) => <text key={i} x={x(i)} y={H - 8} textAnchor="middle" fontSize="10" fill={theme.inkSoft}>{m}</text>)}
+        <polyline points={trazo(b)} fill="none" stroke="#8a96a0" strokeWidth="2" strokeDasharray="5 3" />
+        <polyline points={trazo(a)} fill="none" stroke={theme.pine} strokeWidth="2.6" />
+      </svg>
+    );
+  };
+
+  const th = { textAlign: "right", fontSize: 11, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft, fontWeight: 600, padding: "0 8px 8px" };
+  const td = { textAlign: "right", padding: "10px 8px", borderTop: `1px solid ${theme.border}`, fontSize: 14 };
+
+  return (
+    <div>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 12, marginBottom: 16 }}>
+        <div>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.16em", textTransform: "uppercase", color: theme.accent }}>Solo para ti</div>
+          <h1 style={{ margin: "4px 0 0", fontSize: 26, color: theme.ink }}>Bonus {anio}</h1>
+          <div style={{ fontSize: 13, color: theme.inkSoft, marginTop: 4 }}>
+            {R ? <>Ventas de Golf Ciudad Real con IVA, hasta el {R.corte.split("-").reverse().join("/")} · se actualiza solo cuando entra la importación diaria</> : "Cargando ventas…"}
+          </div>
+        </div>
+        <button onClick={descargarPDF} disabled={!resumen || pdfOcupado}
+          style={{ background: theme.pine, color: "#fff", border: "none", borderRadius: 10, padding: "10px 16px", fontSize: 13.5, fontWeight: 600, cursor: resumen ? "pointer" : "default", opacity: resumen ? 1 : 0.5 }}>
+          {pdfOcupado ? "Generando…" : "Descargar mi bonus (PDF)"}
+        </button>
+      </div>
+
+      {error && <Card style={{ marginBottom: 16, color: theme.danger }}>{error}</Card>}
+      {meses && !R && <Card>No hay ventas de {anio} en el histórico de Golf Ciudad Real. Importa o actualiza las ventas en la pestaña Ventas.</Card>}
+
+      {resumen && (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 14, marginBottom: 16 }}>
+            <Card>
+              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Bonus a día de hoy</div>
+              <div style={{ fontSize: 34, fontWeight: 700, color: theme.pine, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusHoy)}</div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{aj.pct} % de lo que cada familia ya supera a {anio - 1} completo</div>
+            </Card>
+            <Card>
+              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Si el resto del año repite {anio - 1}</div>
+              <div style={{ fontSize: 34, fontWeight: 700, color: theme.accent, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusRitmo)}</div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>Por el ritmo del mismo tramo de {anio - 1}{R.mesCorteComparable ? "" : `; ${bnMeses[R.cm - 1]} en curso queda fuera`}</div>
+            </Card>
+            <Card>
+              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Familias que ya superan {anio - 1}</div>
+              <div style={{ fontSize: 34, fontWeight: 700, color: theme.ink, margin: "6px 0 2px" }}>{resumen.filas.filter((r) => r.dif > 0).length}<span style={{ fontSize: 18, color: theme.inkSoft }}> de {resumen.filas.length}</span></div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>Las que bajan no restan: solo cuenta lo que supera</div>
+            </Card>
+          </div>
+
+          <Card style={{ marginBottom: 16, overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
+              <thead>
+                <tr>
+                  <th style={{ ...th, textAlign: "left" }}>Familia</th>
+                  <th style={th}>{anio - 1} completo</th>
+                  <th style={th}>{anio} a hoy</th>
+                  <th style={th}>% del {anio - 1}</th>
+                  <th style={th}>Diferencia</th>
+                  <th style={th}>Tu bonus</th>
+                </tr>
+              </thead>
+              <tbody>
+                {resumen.filas.map((r) => (
+                  <tr key={r.f.id}>
+                    <td style={{ ...td, textAlign: "left", fontWeight: 600, color: theme.ink }}>{r.f.nombre}</td>
+                    <td style={{ ...td, color: theme.inkSoft }}>{fmtEUR(r.tot25)}</td>
+                    <td style={td}>{fmtEUR(r.tot26)}</td>
+                    <td style={td}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        <div style={{ width: 70, height: 6, background: theme.border, borderRadius: 3, overflow: "hidden" }}>
+                          <div style={{ width: `${Math.min(100, r.pctCumplido || 0)}%`, height: 6, background: r.dif > 0 ? theme.success : theme.warn }} />
+                        </div>
+                        {r.pctCumplido != null ? r.pctCumplido.toFixed(0) + " %" : "—"}
+                      </div>
+                    </td>
+                    <td style={{ ...td, fontWeight: 600, color: r.dif > 0 ? theme.success : theme.danger }}>{r.dif >= 0 ? "+" : ""}{fmtEUR(r.dif)}</td>
+                    <td style={{ ...td, fontWeight: 700, color: theme.pine }}>{fmtEUR(r.bonusHoy)}</td>
+                  </tr>
+                ))}
+                <tr>
+                  <td style={{ ...td, textAlign: "left", fontWeight: 700, borderTop: `2px solid ${theme.border}` }}>Total</td>
+                  <td style={{ ...td, borderTop: `2px solid ${theme.border}`, color: theme.inkSoft }}>{fmtEUR(resumen.filas.reduce((s, r) => s + r.tot25, 0))}</td>
+                  <td style={{ ...td, borderTop: `2px solid ${theme.border}` }}>{fmtEUR(resumen.filas.reduce((s, r) => s + r.tot26, 0))}</td>
+                  <td style={{ ...td, borderTop: `2px solid ${theme.border}` }} />
+                  <td style={{ ...td, borderTop: `2px solid ${theme.border}` }} />
+                  <td style={{ ...td, borderTop: `2px solid ${theme.border}`, fontWeight: 700, fontSize: 16, color: theme.pine }}>{fmtEUR(resumen.bonusHoy)}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div style={{ fontSize: 12, color: theme.inkSoft, marginTop: 10 }}>
+              Quedan por superar el año anterior: {resumen.filas.filter((r) => r.falta > 0).length === 0 ? "ninguna familia, todas lo superan." : resumen.filas.filter((r) => r.falta > 0).map((r) => `${r.f.nombre} (${fmtEUR(r.falta)})`).join(" · ")}.
+            </div>
+          </Card>
+
+          <Card style={{ marginBottom: 16 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft, marginBottom: 6 }}>
+              Ventas acumuladas mes a mes · <span style={{ color: theme.pine }}>━ {anio}</span> · <span style={{ color: "#8a96a0" }}>╌ {anio - 1}</span>
+            </div>
+            <GraficoAcum a={R.acum26} b={R.acum25} />
+          </Card>
+        </>
+      )}
+
+      <Card>
+        <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft, marginBottom: 10 }}>Cómo se calcula</div>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14, marginBottom: 12 }}>
+          <label style={{ fontSize: 13.5, color: theme.ink }}>
+            Porcentaje{" "}
+            <input type="number" min="0" max="100" step="0.5" value={aj.pct} onChange={(e) => setAj((a) => ({ ...a, pct: Number(e.target.value) }))}
+              style={{ width: 70, padding: "6px 8px", border: `1px solid ${theme.border}`, borderRadius: 8, fontSize: 14 }} /> %
+          </label>
+          {BN_FAMILIAS.map((f) => (
+            <label key={f.id} style={{ fontSize: 13.5, color: theme.ink, display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <input type="checkbox" checked={aj.ids.includes(f.id)} onChange={() => cambiarFam(f.id)} /> {f.nombre}
+            </label>
+          ))}
+        </div>
+        <div style={{ fontSize: 12.5, color: theme.inkSoft, lineHeight: 1.55 }}>
+          Para cada familia se compara el total con IVA de {anio} hasta hoy con el total completo de {anio - 1}; si lo supera, el {aj.pct} % de la diferencia es tu bonus. Las familias que no llegan no restan.
+          La cuota extra de bombeo y la recarga de bono GF no se cuentan. «Bolas y uso de prácticas» agrupa ambas subfamilias.
+          Los datos son los del último informe de Golf Manager importado; el día en curso entra cuando se importa.
+        </div>
+      </Card>
+    </div>
   );
 }
 
@@ -5859,6 +6165,7 @@ function VentasGCRView({ tenantId }) {
   const [leyendo, setLeyendo] = useState(false);
   const [progreso, setProgreso] = useState(null); // { hechos, total }
   const [resultado, setResultado] = useState("");
+  const [actualizando, setActualizando] = useState(false);
 
   const [tab, setTab] = useState("panel");
   const [preset, setPreset] = useState("anio");
@@ -5909,6 +6216,22 @@ function VentasGCRView({ tenantId }) {
     setPaquete(null);
     setResultado("");
     setError("");
+  };
+
+  // Lanza ahora la importación de Drive (la misma que corre a las 21:00) y vuelve a leer el histórico.
+  const actualizarAhora = async () => {
+    if (actualizando) return;
+    setError("");
+    setResultado("");
+    setActualizando(true);
+    try {
+      await actualizarVentasAhora();
+      await cargar();
+      setResultado("Ventas actualizadas desde el último informe de Drive.");
+    } catch (e) {
+      setError("No se pudo actualizar ahora: " + (e && e.message ? e.message : "error desconocido") + ". Comprueba que el informe de hoy está en la carpeta «Ventas diarias» de Drive.");
+    }
+    setActualizando(false);
   };
 
   const leerArchivo = async (file) => {
@@ -6113,6 +6436,11 @@ function VentasGCRView({ tenantId }) {
         {[["gcr", "Golf Ciudad Real"], ["jmcf", "JMCF · Pro Shop y Academia"], ["ambas", "Ambas"]].map(([id, nombre]) => (
           <button key={id} onClick={() => cambiarEnt(id)} style={chip(ent === id)}>{nombre}</button>
         ))}
+        {ent === "gcr" && (
+          <button onClick={actualizarAhora} disabled={actualizando || cargando} style={{ ...boton(!actualizando && !cargando), marginLeft: "auto", padding: "6px 14px", fontSize: 13 }}>
+            {actualizando ? "Actualizando…" : "↻ Actualizar ahora"}
+          </button>
+        )}
       </div>
 
       {error && (
@@ -6193,7 +6521,7 @@ function VentasGCRView({ tenantId }) {
       )}
 
       {/* ---------------- PANEL ---------------- */}
-      {hayDatos && tab === "panel" && <PanelVentas flat={flat} />}
+      {hayDatos && tab === "panel" && <PanelVentas flat={flat} entidad={ent === "ambas" ? "Golf Ciudad Real + JMCF" : VG_ENTS[ent].nombre} />}
 
       {/* ---------------- RESUMEN ---------------- */}
       {hayDatos && tab === "resumen" && (
@@ -6894,6 +7222,7 @@ function App() {
       <main style={{ flex: 1, padding: 32 }}>
         {role === "superadmin" && <AvisoTareas db={db} F={MI_AGENDA_F} onIr={() => setActive("mi_tareas")} />}
         {active === "mi_tareas" && role === "superadmin" && <MisTareasVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
+        {active === "bonus" && role === "superadmin" && <BonusView tenantId={tenantId} />}
         {active === "diario" && role === "superadmin" && <DiarioVista db={db} F={MI_AGENDA_F} area="Finanzas" ink={theme.ink} soft={theme.inkSoft} />}
         {active === "mi_agenda" && role === "superadmin" && <MiAgendaVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
         {["resumen", "transacciones", "informes", "gestoria", "pyg", "presupuestos", "metas"].includes(active) && (
