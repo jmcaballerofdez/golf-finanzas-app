@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db, auth, storage, leerTicketIA, actualizarVentasAhora } from "./firebase";
 import { pdfVentas } from "./pdfVentas";
+import FacturasView from "./Facturas";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
 import {
   collection,
@@ -18,7 +19,7 @@ import {
 } from "firebase/firestore";
 import { onAuthStateChanged, signOut, signInWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
-import { Award, BookOpen,
+import { Award, BookOpen, FileCheck,
   LayoutDashboard,
   Receipt,
   Wallet,
@@ -320,7 +321,7 @@ const GOLFB_APPS = [
 
 function Sidebar({ active, setActive, onLogout, userEmail, esSuper }) {
   const items = [
-    ...(esSuper ? [{ id: "mi_agenda", label: "Mi agenda", icon: Calendar }, { id: "mi_tareas", label: "Mis tareas", icon: ClipboardCheck }, { id: "diario", label: "Diario", icon: BookOpen }, { id: "bonus", label: "Bonus", icon: Award }] : []),
+    ...(esSuper ? [{ id: "mi_agenda", label: "Mi agenda", icon: Calendar }, { id: "mi_tareas", label: "Mis tareas", icon: ClipboardCheck }, { id: "diario", label: "Diario", icon: BookOpen }, { id: "bonus", label: "Bonus", icon: Award }, { id: "facturas", label: "Facturas", icon: FileCheck }] : []),
     { id: "resumen", label: "Resumen", icon: LayoutDashboard },
     { id: "transacciones", label: "Transacciones", icon: Receipt },
     { id: "informes", label: "Informes", icon: FileText },
@@ -7370,6 +7371,7 @@ function App() {
         {role === "superadmin" && <AvisoTareas db={db} F={MI_AGENDA_F} onIr={() => setActive("mi_tareas")} />}
         {active === "mi_tareas" && role === "superadmin" && <MisTareasVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
         {active === "bonus" && role === "superadmin" && <BonusView tenantId={tenantId} />}
+        {active === "facturas" && role === "superadmin" && <FacturasView db={db} tenantId={tenantId} economias={DESTINOS} />}
         {active === "diario" && role === "superadmin" && <DiarioVista db={db} F={MI_AGENDA_F} area="Finanzas" ink={theme.ink} soft={theme.inkSoft} />}
         {active === "mi_agenda" && role === "superadmin" && <MiAgendaVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
         {["resumen", "transacciones", "informes", "gestoria", "pyg", "presupuestos", "metas"].includes(active) && (
