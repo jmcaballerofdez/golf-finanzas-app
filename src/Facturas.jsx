@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   addDoc,
   updateDoc,
@@ -12,15 +13,17 @@ import {
 } from "firebase/firestore";
 
 /* ============================== FACTURAS (solo superadmin) ==============================
-   Emisor: José (mismo titular y NIF) con dos series:
-   - CGB  · Caballero Golf Business.
-   - LCDML · Piso de Burgos («La Casa de mi Lola»): contador clubes/{club}/finanzas_config/contador-LCDML-{año},
-     formato LCDML0001-26; IVA 0 % exento (art. 20.Uno.23º), sin retención. Nombre comercial en finanzas_config/series.
-   - Datos fiscales compartidos con Proshop (clubes/{club}/proshop_config/fiscal).
-   - Numeración propia, serie CGB: clubes/{club}/finanzas_config/contador-CGB-{año} (campo "ultimo").
-     Formato CGB0013-26. El número solo se asigna al emitir.
-   - Facturas en clubes/{club}/finanzas_facturas.
-   - Las líneas llevan precio SIN IVA (base).
+   - Datos fiscales del titular: clubes/{club}/proshop_config/fiscal (compartidos con Proshop).
+     NIF, dirección e IBAN solo se rellenan desde la pantalla "Datos fiscales".
+   - Series (nombre comercial de cabecera en clubes/{club}/finanzas_config/series):
+       CGB    · Caballero Golf Business · IVA 21 % · retención IRPF opcional (15 %).
+       ACACGB · Caballero Golf Business · IVA 21 % · retención IRPF opcional (15 %) · economía Academia.
+       LCDML  · La Casa de mi Lola · IVA 0 % exento (art. 20.Uno.23º) · sin retención · economía Piso de Burgos.
+   - Con fecha de expedición en 2026 (o antes) solo existe CGB. Desde 2027, las tres.
+   - Contador por serie y año (año de la fecha de expedición):
+       clubes/{club}/finanzas_config/contador-{SERIE}-{año}, campo "ultimo". Formato CGB0013-26.
+     El número solo se asigna al emitir (runTransaction).
+   - Facturas en clubes/{club}/finanzas_facturas. Líneas con precio SIN IVA.
    - Una factura emitida no se borra: solo se anula (conserva su número). */
 
 const C = {
@@ -36,41 +39,35 @@ const C = {
   accent: "#C6A253",
 };
 
-const FORMAS_PAGO = ["Efectivo", "Bizum", "Transferencia", "Tarjeta"];
+const FORMAS_PAGO = ["Transferencia", "Bizum", "Efectivo", "Tarjeta"];
 const TIPOS_IVA = [21, 10, 4, 0];
 const LUGAR_DEFECTO = "Golf Ciudad Real · Ctra. N-401, Km 182 (Finca Valcansado) · 13005 Ciudad Real";
 const RETENCION_DEFECTO = 15;
-const FISCAL_DEFECTO = {
-  nombreComercial: "Caballero Golf Business",
-  titular: "José Manuel Caballero Fernández",
-  nif: "",
-  direccion: "",
-  cp: "",
-  ciudad: "",
-  telefono: "692 18 17 48",
-  email: "",
-  iban: "",
-};
-const numeroSerie = (serie, ultimo, anio) => `${serie}${String(ultimo).padStart(4, "0")}-${String(anio).slice(-2)}`;
-const SERIES = [
-  ["CGB", "Caballero Golf Business (CGB)"],
-  ["LCDML", "Piso de Burgos (LCDML)"],
-];
-const SERIE_IDS = SERIES.map(([k]) => k);
-const NOMBRE_LCDML_DEFECTO = "La Casa de mi Lola";
 const MENCION_EXENTA = "Operación exenta de IVA (art. 20.Uno.23º Ley 37/1992)";
-const serieDe = (f) => (SERIE_IDS.includes(f?.serie) ? f.serie : "CGB");
-// Datos del emisor según la serie: LCDML cambia solo el nombre comercial.
-const fiscalDeSerie = (fiscal, serie, seriesCfg) =>
-  serie === "LCDML" ? { ...fiscal, nombreComercial: String(seriesCfg?.nombreComercialLCDML || "").trim() || NOMBRE_LCDML_DEFECTO } : fiscal;
-const pct = (n) => String(n).replace(".", ",");
+const FISCAL_DEFECTO = { nombreComercial: "", titular: "", nif: "", direccion: "", cp: "", ciudad: "", telefono: "", email: "", iban: "" };
 
+const SERIES_DEF = {
+  CGB: { etiqueta: "Caballero Golf Business (CGB)", nombre: "Caballero Golf Business", iva: 21, retencion: true, economia: null, lugar: LUGAR_DEFECTO, exenta: false },
+  ACACGB: { etiqueta: "Academia · Caballero Golf Business (ACACGB)", nombre: "Caballero Golf Business", iva: 21, retencion: true, economia: "academia", lugar: LUGAR_DEFECTO, exenta: false },
+  LCDML: { etiqueta: "Piso de Burgos · La Casa de mi Lola (LCDML)", nombre: "La Casa de mi Lola", iva: 0, retencion: false, economia: "piso", lugar: "", exenta: true },
+};
+const SERIE_IDS = Object.keys(SERIES_DEF);
+const ANIO_TRES_SERIES = 2027;
+const seriesDelAnio = (anio) => (Number(anio) >= ANIO_TRES_SERIES ? SERIE_IDS : ["CGB"]);
+const serieDe = (f) => (SERIE_IDS.includes(f?.serie) ? f.serie : "CGB");
+const numeroSerie = (serie, ultimo, anio) => `${serie}${String(ultimo).padStart(4, "0")}-${String(anio).slice(-2)}`;
+const nombreSerie = (serie, cfg) => String(cfg?.[`nombreComercial${serie}`] || "").trim() || SERIES_DEF[serie].nombre;
+// Datos del emisor para una serie: mismo titular, NIF, dirección…; cambia el nombre comercial.
+const fiscalDeSerie = (fiscal, serie, cfg) => ({ ...FISCAL_DEFECTO, ...fiscal, nombreComercial: nombreSerie(serie, cfg) });
+
+const pct = (n) => String(n).replace(".", ",");
 const r2 = (n) => Math.round((Number(n) || 0) * 100 + Number.EPSILON) / 100;
 const eur = (n) => new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" }).format(Number(n || 0));
 const hoyISO = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
+const anioDeFecha = (iso) => Number(String(iso || "").slice(0, 4)) || new Date().getFullYear();
 const fFecha = (iso) => {
   if (!iso) return "";
   const [y, m, d] = String(iso).slice(0, 10).split("-");
@@ -78,7 +75,7 @@ const fFecha = (iso) => {
 };
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const lineaVacia = () => ({ concepto: "", detalle: "", cantidad: 1, precio: "", iva: 21 });
+const lineaVacia = (iva = 21) => ({ concepto: "", detalle: "", cantidad: 1, precio: "", iva });
 // Precio base de una línea. Compatibilidad: borradores antiguos guardaban el precio con IVA incluido.
 const precioBaseDe = (l) =>
   "precio" in l ? Number(l.precio) || 0 : r2((Number(l.precioConIVA) || 0) / (1 + (Number(l.iva) || 0) / 100));
@@ -119,18 +116,21 @@ function abrirDocumento(f, fiscal) {
     window.alert("El navegador ha bloqueado la ventana. Permite las ventanas emergentes para este sitio.");
     return;
   }
+  const serie = serieDe(f);
   const { filas, desglose, base, retPct, retImporte, total } = calcularFactura(f.lineas, f.retencion);
-  const exenta = serieDe(f) === "LCDML" && desglose.some((d) => d.iva === 0);
+  const exenta = SERIES_DEF[serie].exenta && desglose.some((d) => d.iva === 0);
   const cli = f.cliente || {};
+  const nombre = fiscal.nombreComercial || SERIES_DEF[serie].nombre;
   const cpCiudad = [fiscal.cp, fiscal.ciudad].filter(Boolean).join(" ");
   const contacto = [fiscal.telefono, fiscal.email].filter(Boolean).join(" · ");
   const lugar = String(f.lugarPrestacion || "").trim();
   const esTransf = f.formaPago === "Transferencia";
   const formaPagoTxt = esTransf ? `Transferencia bancaria${fiscal.iban ? " · IBAN " + fiscal.iban : ""}` : f.formaPago || "";
+  const obs = [String(f.observaciones || "").trim(), f.sustituyeA ? `Esta factura sustituye a la factura simplificada nº ${f.sustituyeA}.` : ""].filter(Boolean).join("\n");
   const dirCli = [cli.direccion, [cli.cp, cli.ciudad].filter(Boolean).join(" ")].filter(Boolean).join(", ");
   const numero = f.numero || "BORRADOR";
-  const asunto = `Factura ${numero} · ${fiscal.nombreComercial || "Caballero Golf Business"}`;
-  const cuerpo = `Hola${cli.nombre ? " " + cli.nombre : ""}:\n\nTe adjunto la factura ${numero} por importe de ${eur(total)}.\n\nUn saludo,\n${fiscal.titular || ""}\n${fiscal.nombreComercial || ""}${fiscal.telefono ? "\nTel. " + fiscal.telefono : ""}`;
+  const asunto = `Factura ${numero} · ${nombre}`;
+  const cuerpo = `Hola${cli.nombre ? " " + cli.nombre : ""}:\n\nTe adjunto la factura ${numero} por importe de ${eur(total)}.\n\nUn saludo,\n${fiscal.titular || ""}\n${nombre}${fiscal.telefono ? "\nTel. " + fiscal.telefono : ""}`;
   const mailto = `mailto:${encodeURIComponent(cli.email || "")}?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(cuerpo)}`;
 
   const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(numero)} · ${esc(cli.nombre || "")}</title>
@@ -160,14 +160,14 @@ function abrirDocumento(f, fiscal) {
   table.lin td { padding: 8px 10px; border-bottom: 1px solid #E6ECE8; vertical-align: top; }
   table.lin .n { text-align: right; white-space: nowrap; }
   .det { font-size: 10px; color: #5C6C62; margin-top: 2px; }
-  .tot { margin-left: auto; margin-top: 16px; width: 320px; border-collapse: collapse; }
+  .tot { margin-left: auto; margin-top: 16px; width: 340px; border-collapse: collapse; }
   .tot td { padding: 4px 0; }
   .tot .det { display: inline; font-size: 11px; }
   .tot td:last-child { text-align: right; }
+  .tot .exenta td { font-size: 11px; font-style: italic; color: #16241C; text-align: left; }
   .tot .gran td { border-top: 2px solid #0C2A1C; padding-top: 8px; font-size: 18px; font-weight: 800; color: #0C2A1C; }
-  .exenta { margin-top: 10px; text-align: right; font-size: 11px; font-weight: 600; }
   .pago { margin-top: 24px; line-height: 1.6; }
-  .sust { margin-top: 10px; font-style: italic; }
+  .obs { margin-top: 6px; white-space: pre-line; }
   .anulada { margin-top: 14px; color: #B3462C; font-weight: 800; font-size: 16px; border: 2px solid #B3462C; display: inline-block; padding: 4px 12px; border-radius: 6px; }
   .pie { margin-top: auto; padding-top: 18px; border-top: 1px solid #D5DED8; font-size: 10px; color: #5C6C62; text-align: center; }
   @media print { body { background: #fff; } .barra { display: none; } .hoja { width: auto; min-height: 263mm; padding: 0; margin: 0; } }
@@ -181,7 +181,7 @@ function abrirDocumento(f, fiscal) {
 <div class="hoja">
   <div class="cab">
     <div class="emisor">
-      <div class="nom">${esc(fiscal.nombreComercial || "Caballero Golf Business")}</div>
+      <div class="nom">${esc(nombre)}</div>
       ${fiscal.titular ? `<div class="tit">${esc(fiscal.titular)}</div>` : ""}
       ${fiscal.nif ? `<div>NIF: ${esc(fiscal.nif)}</div>` : ""}
       ${fiscal.direccion ? `<div>${esc(fiscal.direccion)}</div>` : ""}
@@ -191,10 +191,9 @@ function abrirDocumento(f, fiscal) {
     <div class="fac">
       <div class="t">FACTURA</div>
       <table>
-        <tr><td>Nº factura</td><td>${esc(numero)}</td></tr>
+        <tr><td>Nº</td><td>${esc(numero)}</td></tr>
         <tr><td>Fecha de expedición</td><td>${esc(fFecha(f.fechaExpedicion))}</td></tr>
-        ${f.vencimiento ? `<tr><td>Vencimiento</td><td>${esc(fFecha(f.vencimiento))}</td></tr>` : ""}
-        ${f.fechaOperacion ? `<tr><td>Fecha de operación</td><td>${esc(f.fechaOperacion)}</td></tr>` : ""}
+        <tr><td>Vencimiento</td><td>${esc(fFecha(f.vencimiento || f.fechaExpedicion))}</td></tr>
       </table>
     </div>
   </div>
@@ -230,16 +229,15 @@ function abrirDocumento(f, fiscal) {
     <tr><td>Base imponible</td><td>${eur(base)}</td></tr>
     ${desglose.map((d) => `<tr><td>IVA ${pct(d.iva)} % <span class="det">(base ${eur(d.base)})</span></td><td>${eur(d.cuota)}</td></tr>`).join("")}
     ${retImporte ? `<tr><td>Retención IRPF ${pct(retPct)} %</td><td>−${eur(retImporte)}</td></tr>` : ""}
+    ${exenta ? `<tr class="exenta"><td colspan="2">${esc(MENCION_EXENTA)}</td></tr>` : ""}
     <tr class="gran"><td>TOTAL A PAGAR</td><td>${eur(total)}</td></tr>
   </table>
-  ${exenta ? `<div class="exenta">${esc(MENCION_EXENTA)}</div>` : ""}
   <div class="pago">
     ${formaPagoTxt ? `<div><b>Forma de pago:</b> ${esc(formaPagoTxt)}</div>` : ""}
-    ${f.fechaPago ? `<div><b>Fecha de pago:</b> ${esc(fFecha(f.fechaPago))}</div>` : ""}
-    ${f.sustituyeA ? `<div class="sust">Esta factura sustituye a la factura simplificada nº ${esc(f.sustituyeA)}.</div>` : ""}
+    ${obs ? `<div class="obs">${esc(obs)}</div>` : ""}
     ${f.estado === "anulada" ? `<div class="anulada">FACTURA ANULADA</div>` : ""}
   </div>
-  <div class="pie">${esc(fiscal.nombreComercial || "Caballero Golf Business")} · ${esc(fiscal.titular || "")} · NIF ${esc(fiscal.nif || "")} · Factura emitida conforme al RD 1619/2012</div>
+  <div class="pie">${esc(nombre)} · ${esc(fiscal.titular || "")} · NIF ${esc(fiscal.nif || "")} · Factura emitida conforme al RD 1619/2012</div>
 </div>
 </body></html>`;
   w.document.open();
@@ -277,18 +275,35 @@ function Modal({ titulo, onClose, children, ancho = 860 }) {
 }
 
 /* ------------------------------ Datos fiscales ------------------------------ */
-function DatosFiscalesModal({ fiscal, seriesCfg, ultimos, onClose, onGuardar, onGuardarSeries, onGuardarContador }) {
+function DatosFiscalesModal({ fiscal, seriesCfg, leerContador, onClose, onGuardar, onGuardarSeries, onGuardarContador }) {
   const anioActual = new Date().getFullYear();
-  const ultimoCGB = ultimos.CGB;
-  const ultimoLCDML = ultimos.LCDML;
   const [f, setF] = useState({ ...FISCAL_DEFECTO, ...fiscal });
-  const [ultimo, setUltimo] = useState(String(ultimoCGB ?? 0));
-  const [nombreLCDML, setNombreLCDML] = useState(String(seriesCfg?.nombreComercialLCDML || NOMBRE_LCDML_DEFECTO));
-  const [ultimoL, setUltimoL] = useState(String(ultimoLCDML ?? 0));
+  const [nombres, setNombres] = useState(() => Object.fromEntries(SERIE_IDS.map((s) => [s, nombreSerie(s, seriesCfg)])));
+  const [anioCont, setAnioCont] = useState(anioActual);
+  const [contOrig, setContOrig] = useState(null); // { CGB: 12, … } del año elegido
+  const [cont, setCont] = useState({});
   const [guardando, setGuardando] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const aniosCont = [...new Set([2026, ANIO_TRES_SERIES, anioActual, anioActual + 1])].sort();
+  const seriesAnio = seriesDelAnio(anioCont);
+
+  useEffect(() => {
+    let vivo = true;
+    setContOrig(null);
+    Promise.all(seriesAnio.map((s) => leerContador(s, anioCont).then((n) => [s, n])))
+      .then((pares) => {
+        if (!vivo) return;
+        const o = Object.fromEntries(pares);
+        setContOrig(o);
+        setCont(Object.fromEntries(pares.map(([s, n]) => [s, String(n)])));
+      })
+      .catch((e) => vivo && window.alert("No se pueden leer los contadores: " + (e?.message || e)));
+    return () => { vivo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anioCont]);
+
   const campos = [
-    ["nombreComercial", "Nombre comercial"],
+    ["nombreComercial", "Nombre comercial (Proshop)"],
     ["titular", "Titular"],
     ["nif", "NIF"],
     ["direccion", "Dirección (domicilio fiscal)"],
@@ -298,9 +313,35 @@ function DatosFiscalesModal({ fiscal, seriesCfg, ultimos, onClose, onGuardar, on
     ["email", "Email"],
     ["iban", "IBAN (para pagos por transferencia)"],
   ];
+
+  const guardar = async () => {
+    if (!contOrig) return window.alert("Espera a que se carguen los contadores.");
+    const nuevos = {};
+    for (const s of seriesAnio) {
+      const n = parseInt(cont[s], 10);
+      if (!(n >= 0)) return window.alert(`El último nº emitido de ${s} debe ser un número (0 o más).`);
+      if (n !== contOrig[s]) {
+        if (n < contOrig[s] && !window.confirm(`Vas a bajar el contador ${s} ${anioCont} de ${contOrig[s]} a ${n}. Podrían repetirse números ya emitidos. ¿Seguro?`)) return;
+        nuevos[s] = n;
+      }
+    }
+    setGuardando(true);
+    try {
+      const datos = Object.fromEntries(campos.map(([k]) => [k, String(f[k] || "").trim()]));
+      datos.iban = datos.iban.replace(/\s+/g, " ").toUpperCase();
+      await onGuardar(datos);
+      await onGuardarSeries(Object.fromEntries(SERIE_IDS.map((s) => [`nombreComercial${s}`, String(nombres[s] || "").trim() || SERIES_DEF[s].nombre])));
+      for (const [s, n] of Object.entries(nuevos)) await onGuardarContador(s, n, anioCont);
+      onClose();
+    } catch (e) {
+      window.alert("No se han podido guardar los datos: " + (e?.message || e));
+      setGuardando(false);
+    }
+  };
+
   return (
-    <Modal titulo="Datos fiscales del emisor" onClose={onClose} ancho={560}>
-      <div style={{ fontSize: 12, color: C.soft, marginBottom: 12 }}>Son los mismos datos que usa Proshop: si los cambias aquí, cambian también allí.</div>
+    <Modal titulo="Datos fiscales del emisor" onClose={onClose} ancho={600}>
+      <div style={{ fontSize: 12, color: C.soft, marginBottom: 12 }}>Titular, NIF, dirección, teléfono, email e IBAN son los mismos que usa Proshop: si los cambias aquí, cambian también allí.</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         {campos.map(([k, n]) => (
           <label key={k} style={{ ...lbl, gridColumn: k === "direccion" || k === "nombreComercial" || k === "iban" ? "1 / -1" : undefined }}>
@@ -309,120 +350,114 @@ function DatosFiscalesModal({ fiscal, seriesCfg, ultimos, onClose, onGuardar, on
           </label>
         ))}
       </div>
+
       <div style={{ marginTop: 16, paddingTop: 14, borderTop: `1px solid ${C.border}` }}>
-        <label style={{ ...lbl, maxWidth: 260 }}>
-          Último nº emitido este año ({anioActual}) · serie CGB
-          <input style={inp} type="number" min="0" step="1" value={ultimo} onChange={(e) => setUltimo(e.target.value)} />
-        </label>
-        <div style={{ fontSize: 12, color: C.soft, marginTop: 6 }}>
-          La próxima factura será la <b>{numeroSerie("CGB", (parseInt(ultimo, 10) || 0) + 1, anioActual)}</b>.
+        <div style={{ fontWeight: 700, color: C.ink, marginBottom: 8 }}>Nombre comercial en la cabecera de cada serie</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+          {SERIE_IDS.map((s) => (
+            <label key={s} style={lbl}>
+              {s}
+              <input style={inp} value={nombres[s]} onChange={(e) => setNombres({ ...nombres, [s]: e.target.value })} />
+            </label>
+          ))}
         </div>
       </div>
+
       <div style={{ marginTop: 16, paddingTop: 14, borderTop: `1px solid ${C.border}` }}>
-        <div style={{ fontWeight: 700, color: C.ink, marginBottom: 8 }}>Serie LCDML · Piso de Burgos</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          <label style={lbl}>
-            Nombre comercial serie LCDML
-            <input style={inp} value={nombreLCDML} onChange={(e) => setNombreLCDML(e.target.value)} />
-          </label>
-          <label style={lbl}>
-            Último nº LCDML emitido este año ({anioActual})
-            <input style={inp} type="number" min="0" step="1" value={ultimoL} onChange={(e) => setUltimoL(e.target.value)} />
+        <div style={{ display: "flex", alignItems: "end", gap: 12, marginBottom: 8 }}>
+          <div style={{ fontWeight: 700, color: C.ink, paddingBottom: 8 }}>Último nº emitido</div>
+          <label style={lbl}>Año
+            <select style={{ ...inp, width: 110 }} value={anioCont} onChange={(e) => setAnioCont(Number(e.target.value))}>
+              {aniosCont.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
           </label>
         </div>
-        <div style={{ fontSize: 12, color: C.soft, marginTop: 6 }}>
-          La próxima factura LCDML será la <b>{numeroSerie("LCDML", (parseInt(ultimoL, 10) || 0) + 1, anioActual)}</b>. Titular, NIF, dirección, teléfono y email son los de arriba.
-        </div>
+        {!contOrig ? (
+          <div style={{ fontSize: 13, color: C.soft }}>Cargando contadores…</div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+            {seriesAnio.map((s) => (
+              <label key={s} style={lbl}>
+                {s} · {anioCont}
+                <input style={inp} type="number" min="0" step="1" value={cont[s] ?? ""} onChange={(e) => setCont({ ...cont, [s]: e.target.value })} />
+                <span style={{ fontWeight: 400, display: "block", marginTop: 4 }}>
+                  Próxima: <b>{numeroSerie(s, (parseInt(cont[s], 10) || 0) + 1, anioCont)}</b>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+        {anioCont < ANIO_TRES_SERIES && <div style={{ fontSize: 12, color: C.soft, marginTop: 6 }}>En {anioCont} solo existe la serie CGB. ACACGB y LCDML empiezan el 1/1/{ANIO_TRES_SERIES}.</div>}
       </div>
+
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
         <button style={btn(false)} onClick={onClose}>Cancelar</button>
-        <button
-          style={btn(true)}
-          disabled={guardando}
-          onClick={async () => {
-            const n = parseInt(ultimo, 10);
-            const nL = parseInt(ultimoL, 10);
-            if (!(n >= 0) || !(nL >= 0)) return window.alert("El último nº emitido debe ser un número (0 o más).");
-            const cambiaContador = n !== (Number(ultimoCGB) || 0);
-            const cambiaContadorL = nL !== (Number(ultimoLCDML) || 0);
-            if (cambiaContador && n < (Number(ultimoCGB) || 0) && !window.confirm(`Vas a bajar el contador CGB de ${ultimoCGB} a ${n}. Podrían repetirse números ya emitidos. ¿Seguro?`)) return;
-            if (cambiaContadorL && nL < (Number(ultimoLCDML) || 0) && !window.confirm(`Vas a bajar el contador LCDML de ${ultimoLCDML} a ${nL}. Podrían repetirse números ya emitidos. ¿Seguro?`)) return;
-            setGuardando(true);
-            try {
-              const datos = Object.fromEntries(campos.map(([k]) => [k, String(f[k] || "").trim()]));
-              datos.iban = datos.iban.replace(/\s+/g, " ").toUpperCase();
-              await onGuardar(datos);
-              const nom = nombreLCDML.trim() || NOMBRE_LCDML_DEFECTO;
-              if (nom !== String(seriesCfg?.nombreComercialLCDML || "")) await onGuardarSeries({ nombreComercialLCDML: nom });
-              if (cambiaContador) await onGuardarContador("CGB", n, anioActual);
-              if (cambiaContadorL) await onGuardarContador("LCDML", nL, anioActual);
-              onClose();
-            } catch (e) {
-              window.alert("No se han podido guardar los datos fiscales: " + (e?.message || e));
-              setGuardando(false);
-            }
-          }}
-        >
-          {guardando ? "Guardando…" : "Guardar"}
-        </button>
+        <button style={btn(true)} disabled={guardando} onClick={guardar}>{guardando ? "Guardando…" : "Guardar"}</button>
       </div>
     </Modal>
   );
 }
 
 /* ------------------------------ Formulario de factura ------------------------------ */
+// Aplica los valores por defecto de una serie (todo sigue siendo editable).
+function aplicarSerie(f, serie, economias) {
+  const d = SERIES_DEF[serie];
+  const hayEco = (id) => economias.some(([k]) => k === id);
+  let economia = f.economia;
+  if (d.economia && hayEco(d.economia)) economia = d.economia;
+  else if (!d.economia && Object.values(SERIES_DEF).some((x) => x.economia && x.economia === f.economia)) economia = ""; // CGB: la elige el usuario
+  return {
+    ...f,
+    serie,
+    economia,
+    lugarPrestacion: ["", LUGAR_DEFECTO].includes(String(f.lugarPrestacion || "").trim()) ? d.lugar : f.lugarPrestacion,
+    retencion: d.retencion ? f.retencion : { ...f.retencion, aplicar: false },
+    lineas: f.lineas.map((l) => ({ ...l, iva: d.iva === 0 ? 0 : Number(l.iva) === 0 ? d.iva : l.iva })),
+  };
+}
+
 function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, onClose, onGuardarBorrador, onEmitir, onAbrirFiscal }) {
-  const [f, setF] = useState(() => ({
-    serie: "CGB",
-    fechaExpedicion: hoyISO(),
-    vencimiento: "",
-    fechaOperacion: "",
-    lugarPrestacion: LUGAR_DEFECTO,
-    economia: economias[0]?.[0] || "",
-    formaPago: "Transferencia",
-    fechaPago: "",
-    sustituyeA: "",
-    ...inicial,
-    serie: serieDe(inicial),
-    vencimiento: inicial?.vencimiento || inicial?.fechaExpedicion || hoyISO(),
-    retencion: { aplicar: false, porcentaje: RETENCION_DEFECTO, ...(inicial?.retencion || {}) },
-    cliente: { ...clienteVacio(), ...(inicial?.cliente || {}) },
-    lineas: inicial?.lineas?.length
-      ? inicial.lineas.map((l) => {
-          const { precioConIVA, ...resto } = l;
-          return { ...lineaVacia(), ...resto, precio: "precio" in l ? l.precio : precioBaseDe(l) };
-        })
-      : [lineaVacia()],
-  }));
+  const [f, setF] = useState(() => {
+    const serie = serieDe(inicial);
+    const fechaExpedicion = inicial?.fechaExpedicion || hoyISO();
+    const base = {
+      serie,
+      fechaExpedicion,
+      lugarPrestacion: SERIES_DEF[serie].lugar,
+      economia: SERIES_DEF[serie].economia || "",
+      formaPago: "Transferencia",
+      observaciones: "",
+      ...inicial,
+      vencimiento: inicial?.vencimiento || fechaExpedicion,
+      retencion: { aplicar: false, porcentaje: RETENCION_DEFECTO, ...(inicial?.retencion || {}) },
+      cliente: { ...clienteVacio(), ...(inicial?.cliente || {}) },
+      lineas: inicial?.lineas?.length
+        ? inicial.lineas.map((l) => {
+            const { precioConIVA, ...resto } = l;
+            return { ...lineaVacia(), ...resto, precio: "precio" in l ? l.precio : precioBaseDe(l) };
+          })
+        : [lineaVacia(SERIES_DEF[serie].iva)],
+    };
+    // Borradores antiguos: incorporar "sustituye a" a las observaciones.
+    if (inicial?.sustituyeA && !String(base.observaciones || "").includes(inicial.sustituyeA)) {
+      base.observaciones = [base.observaciones, `Esta factura sustituye a la factura simplificada nº ${inicial.sustituyeA}.`].filter(Boolean).join("\n");
+    }
+    base.serie = seriesDelAnio(anioDeFecha(fechaExpedicion)).includes(serie) ? serie : "CGB";
+    return base;
+  });
   const [ocupado, setOcupado] = useState(false);
+  const def = SERIES_DEF[f.serie];
+  const seriesPosibles = seriesDelAnio(anioDeFecha(f.fechaExpedicion));
   const calc = useMemo(() => calcularFactura(f.lineas, f.retencion), [f.lineas, f.retencion]);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-  // Al cambiar de serie se aplican sus valores por defecto (todo sigue siendo editable).
-  const setSerie = (e) => {
-    const serie = e.target.value;
-    if (serie === "LCDML") {
-      setF({
-        ...f,
-        serie,
-        lugarPrestacion: f.lugarPrestacion === LUGAR_DEFECTO ? "" : f.lugarPrestacion,
-        economia: economias.some(([id]) => id === "piso") ? "piso" : f.economia,
-        retencion: { ...f.retencion, aplicar: false },
-        lineas: f.lineas.map((l) => ({ ...l, iva: 0 })),
-      });
-    } else {
-      setF({
-        ...f,
-        serie,
-        lugarPrestacion: f.lugarPrestacion || LUGAR_DEFECTO,
-        economia: f.economia === "piso" ? economias[0]?.[0] || "" : f.economia,
-        lineas: f.lineas.map((l) => ({ ...l, iva: l.iva === 0 ? 21 : l.iva })),
-      });
-    }
-  };
+  const setSerie = (e) => setF(aplicarSerie(f, e.target.value, economias));
   // Si el vencimiento coincidía con la fecha de expedición, se mueve con ella.
+  // Si la serie no existe en el año de la nueva fecha, se pasa a CGB.
   const setFechaExp = (e) => {
     const v = e.target.value;
-    setF({ ...f, fechaExpedicion: v, vencimiento: !f.vencimiento || f.vencimiento === f.fechaExpedicion ? v : f.vencimiento });
+    let nf = { ...f, fechaExpedicion: v, vencimiento: !f.vencimiento || f.vencimiento === f.fechaExpedicion ? v : f.vencimiento };
+    if (v && !seriesDelAnio(anioDeFecha(v)).includes(nf.serie)) nf = aplicarSerie(nf, "CGB", economias);
+    setF(nf);
   };
   const setRet = (k) => (e) => setF({ ...f, retencion: { ...f.retencion, [k]: k === "aplicar" ? e.target.checked : e.target.value } });
   const setCli = (k) => (e) => {
@@ -442,9 +477,6 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
     serie: serieDe(f),
     fechaExpedicion: f.fechaExpedicion,
     vencimiento: f.vencimiento || f.fechaExpedicion,
-    fechaOperacion: String(f.fechaOperacion || "").trim(),
-    lugarPrestacion: String(f.lugarPrestacion || "").trim(),
-    retencion: { aplicar: !!f.retencion.aplicar, porcentaje: Number(f.retencion.porcentaje) || 0 },
     economia: f.economia,
     cliente: Object.fromEntries(Object.entries(f.cliente).map(([k, v]) => [k, String(v || "").trim()])),
     lineas: f.lineas
@@ -456,23 +488,25 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
         precio: Number(l.precio) || 0,
         iva: Number(l.iva),
       })),
+    retencion: { aplicar: def.retencion && !!f.retencion.aplicar, porcentaje: Number(f.retencion.porcentaje) || 0 },
+    lugarPrestacion: String(f.lugarPrestacion || "").trim(),
     formaPago: f.formaPago,
-    fechaPago: f.fechaPago || "",
-    sustituyeA: String(f.sustituyeA || "").trim(),
+    observaciones: String(f.observaciones || "").trim(),
   });
   const bloqueoFiscal = faltaFiscal(fiscal);
 
   const emitir = async () => {
     const d = datos();
     if (bloqueoFiscal) return window.alert("Faltan el NIF o la dirección en los datos fiscales. Complétalos antes de emitir.");
+    if (!d.fechaExpedicion) return window.alert("Pon la fecha de expedición.");
+    if (!seriesDelAnio(anioDeFecha(d.fechaExpedicion)).includes(d.serie)) return window.alert(`La serie ${d.serie} no existe en ${anioDeFecha(d.fechaExpedicion)}.`);
     if (!d.cliente.nombre) return window.alert("Pon el nombre del cliente.");
     if (!d.cliente.nif) return window.alert("Pon el NIF del cliente (en una factura completa es obligatorio).");
-    if (!d.fechaExpedicion) return window.alert("Pon la fecha de expedición.");
     if (!d.economia) return window.alert("Elige la economía.");
     if (!d.lineas.length || d.lineas.some((l) => !l.concepto || !(l.cantidad > 0))) return window.alert("Cada línea necesita concepto y una cantidad mayor que 0.");
     if (!(calc.base > 0)) return window.alert("La base imponible de la factura debe ser mayor que 0.");
     if (d.retencion.aplicar && !(d.retencion.porcentaje > 0)) return window.alert("Pon el porcentaje de retención IRPF.");
-    if (!window.confirm(`¿Emitir la factura a «${d.cliente.nombre}» por ${eur(calc.total)} (total a pagar)?\n\nSe le asignará el siguiente número de la serie ${serieDe(f)} y se creará el ingreso en Finanzas por la base imponible (${eur(calc.base)}). Una vez emitida no se puede borrar, solo anular.`)) return;
+    if (!window.confirm(`¿Emitir la factura a «${d.cliente.nombre}» por ${eur(calc.total)} (total a pagar)?\n\nSe le asignará el siguiente número de la serie ${d.serie} de ${anioDeFecha(d.fechaExpedicion)} y se creará el ingreso en Finanzas por la base imponible (${eur(calc.base)}). Una vez emitida no se puede borrar, solo anular.`)) return;
     setOcupado(true);
     try {
       await onEmitir(d);
@@ -492,26 +526,27 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
         </div>
       )}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
-        <label style={{ ...lbl, gridColumn: "1 / 3" }}>Serie
+        <label style={lbl}>Fecha de expedición<input type="date" style={inp} value={f.fechaExpedicion} onChange={setFechaExp} /></label>
+        <label style={{ ...lbl, gridColumn: "2 / 4" }}>Serie
           <select style={inp} value={f.serie} onChange={setSerie}>
-            {SERIES.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
+            {seriesPosibles.map((id) => <option key={id} value={id}>{SERIES_DEF[id].etiqueta}</option>)}
           </select>
         </label>
-        <div style={{ gridColumn: "3 / 5", fontSize: 12, color: C.soft, alignSelf: "end", paddingBottom: 10 }}>
-          {f.serie === "LCDML" ? `Emisor: ${fiscalDeSerie(fiscal, "LCDML", seriesCfg).nombreComercial} · IVA 0 % exento, sin retención` : `Emisor: ${fiscal.nombreComercial}`}
-        </div>
-        <label style={lbl}>Fecha de expedición<input type="date" style={inp} value={f.fechaExpedicion} onChange={setFechaExp} /></label>
         <label style={lbl}>Vencimiento<input type="date" style={inp} value={f.vencimiento} onChange={set("vencimiento")} /></label>
+        <div style={{ gridColumn: "1 / -1", fontSize: 12, color: C.soft, marginTop: -4 }}>
+          Cabecera: <b>{nombreSerie(f.serie, seriesCfg)}</b>
+          {def.exenta ? " · IVA 0 % exento, sin retención" : ""}
+          {seriesPosibles.length === 1 ? ` · En ${anioDeFecha(f.fechaExpedicion)} solo existe la serie CGB.` : ""}
+        </div>
         <label style={lbl}>Economía
           <select style={inp} value={f.economia} onChange={set("economia")}>
+            <option value="">— Elige —</option>
             {economias.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
           </select>
         </label>
-        <label style={lbl}>Fecha de operación<input style={inp} placeholder="opcional, p. ej. noviembre 2026" value={f.fechaOperacion} onChange={set("fechaOperacion")} /></label>
-        <label style={{ ...lbl, gridColumn: "1 / 4" }}>Lugar de prestación <span style={{ fontWeight: 400 }}>(opcional: déjalo vacío para no mostrarlo)</span>
+        <label style={{ ...lbl, gridColumn: "2 / -1" }}>Lugar de prestación <span style={{ fontWeight: 400 }}>(opcional: déjalo vacío para no mostrarlo)</span>
           <input style={inp} value={f.lugarPrestacion} onChange={set("lugarPrestacion")} />
         </label>
-        <label style={lbl}>Sustituye a ticket nº<input style={inp} placeholder="T… (opcional)" value={f.sustituyeA} onChange={set("sustituyeA")} /></label>
       </div>
 
       <div style={{ fontWeight: 700, color: C.ink, margin: "18px 0 6px" }}>Cliente</div>
@@ -541,25 +576,34 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
             <button
               title="Quitar línea"
               style={{ ...btn(false), padding: "6px 8px", marginBottom: 1 }}
-              onClick={() => setF({ ...f, lineas: f.lineas.length > 1 ? f.lineas.filter((_, j) => j !== i) : [{ ...lineaVacia(), iva: f.serie === "LCDML" ? 0 : 21 }] })}
+              onClick={() => setF({ ...f, lineas: f.lineas.length > 1 ? f.lineas.filter((_, j) => j !== i) : [lineaVacia(def.iva)] })}
             >✕</button>
           </div>
         );
       })}
-      <button style={btn(false)} onClick={() => setF({ ...f, lineas: [...f.lineas, { ...lineaVacia(), iva: f.serie === "LCDML" ? 0 : 21 }] })}>+ Añadir línea</button>
+      <button style={btn(false)} onClick={() => setF({ ...f, lineas: [...f.lineas, lineaVacia(def.iva)] })}>+ Añadir línea</button>
 
       <div style={{ display: "flex", justifyContent: "space-between", gap: 20, marginTop: 18, flexWrap: "wrap" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, minWidth: 320 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, minWidth: 320, alignContent: "start" }}>
           <label style={lbl}>Forma de pago
             <select style={inp} value={f.formaPago} onChange={set("formaPago")}>{FORMAS_PAGO.map((p) => <option key={p}>{p}</option>)}</select>
           </label>
-          <label style={lbl}>Fecha de pago<input type="date" style={inp} value={f.fechaPago} onChange={set("fechaPago")} /></label>
-          <label style={{ ...lbl, display: "flex", alignItems: "center", gap: 8, color: C.ink }}>
-            <input type="checkbox" checked={!!f.retencion.aplicar} onChange={setRet("aplicar")} />
-            Aplicar retención IRPF
-          </label>
-          <label style={{ ...lbl, opacity: f.retencion.aplicar ? 1 : 0.5 }}>Retención (%)
-            <input style={inp} type="number" step="0.01" min="0" disabled={!f.retencion.aplicar} value={f.retencion.porcentaje} onChange={setRet("porcentaje")} />
+          <div />
+          {def.retencion ? (
+            <>
+              <label style={{ ...lbl, display: "flex", alignItems: "center", gap: 8, color: C.ink }}>
+                <input type="checkbox" checked={!!f.retencion.aplicar} onChange={setRet("aplicar")} />
+                Aplicar retención IRPF
+              </label>
+              <label style={{ ...lbl, opacity: f.retencion.aplicar ? 1 : 0.5 }}>Retención (%)
+                <input style={inp} type="number" step="0.01" min="0" disabled={!f.retencion.aplicar} value={f.retencion.porcentaje} onChange={setRet("porcentaje")} />
+              </label>
+            </>
+          ) : (
+            <div style={{ gridColumn: "1 / -1", fontSize: 12, color: C.soft }}>Serie {f.serie}: sin retención IRPF.</div>
+          )}
+          <label style={{ ...lbl, gridColumn: "1 / -1" }}>Observaciones
+            <textarea style={{ ...inp, minHeight: 60, fontFamily: "inherit" }} value={f.observaciones} onChange={set("observaciones")} />
           </label>
         </div>
         <div style={{ minWidth: 280, fontSize: 14 }}>
@@ -569,20 +613,21 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
               <span>IVA {pct(d.iva)} % (base {eur(d.base)})</span><span>{eur(d.cuota)}</span>
             </div>
           ))}
-          {calc.retImporte > 0 && (
+          {def.retencion && calc.retImporte > 0 && (
             <div style={{ display: "flex", justifyContent: "space-between", color: C.soft }}>
               <span>Retención IRPF {pct(calc.retPct)} %</span><span>−{eur(calc.retImporte)}</span>
             </div>
           )}
+          {def.exenta && calc.desglose.some((d) => d.iva === 0) && <div style={{ fontSize: 12, fontStyle: "italic", color: C.ink, marginTop: 4 }}>{MENCION_EXENTA}</div>}
           <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18, color: C.verde, borderTop: `2px solid ${C.verde}`, marginTop: 6, paddingTop: 6 }}>
-            <span>TOTAL A PAGAR</span><span>{eur(calc.total)}</span>
+            <span>TOTAL A PAGAR</span><span>{eur(def.retencion ? calc.total : r2(calc.base + calc.cuota))}</span>
           </div>
         </div>
       </div>
 
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 20, flexWrap: "wrap" }}>
         <button style={btn(false)} onClick={onClose}>Cancelar</button>
-        <button style={btn(false)} onClick={() => abrirDocumento({ ...datos(), estado: "borrador" }, fiscalDeSerie({ ...FISCAL_DEFECTO, ...fiscal }, serieDe(f), seriesCfg))}>Vista previa</button>
+        <button style={btn(false)} onClick={() => abrirDocumento({ ...datos(), estado: "borrador" }, fiscalDeSerie(fiscal, serieDe(f), seriesCfg))}>Vista previa</button>
         <button
           style={btn(false)}
           disabled={ocupado}
@@ -610,15 +655,16 @@ export default function FacturasView({ db, tenantId, economias }) {
   const base = `clubes/${tenantId}`;
   const [facturas, setFacturas] = useState([]);
   const [fiscal, setFiscal] = useState(null);
+  const [seriesCfg, setSeriesCfg] = useState({});
+  const [ultimos, setUltimos] = useState({});
   const [error, setError] = useState("");
   const [editando, setEditando] = useState(null); // null | {} (nueva) | factura borrador
   const [verFiscal, setVerFiscal] = useState(false);
   const [anio, setAnio] = useState(String(new Date().getFullYear()));
-  const [eco, setEco] = useState("todas");
   const [serieFiltro, setSerieFiltro] = useState("todas");
-  const [ultimos, setUltimos] = useState({ CGB: 0, LCDML: 0 });
-  const [seriesCfg, setSeriesCfg] = useState({});
+  const [eco, setEco] = useState("todas");
   const anioActual = new Date().getFullYear();
+  const seriesActuales = seriesDelAnio(anioActual);
 
   useEffect(() => {
     if (!tenantId) return;
@@ -632,19 +678,20 @@ export default function FacturasView({ db, tenantId, economias }) {
       (s) => setFiscal(s.exists() ? s.data() : {}),
       (e) => setError("No se pueden leer los datos fiscales: " + (e?.message || e))
     );
-    const uCont = SERIE_IDS.map((serie) =>
-      onSnapshot(
-        doc(db, `${base}/finanzas_config`, `contador-${serie}-${anioActual}`),
-        (s) => setUltimos((u) => ({ ...u, [serie]: s.exists() ? Number(s.data().ultimo) || 0 : 0 })),
-        (e) => setError(`No se puede leer el contador de facturas ${serie}: ` + (e?.message || e))
-      )
-    );
-    const u4 = onSnapshot(
+    const u3 = onSnapshot(
       doc(db, `${base}/finanzas_config`, "series"),
       (s) => setSeriesCfg(s.exists() ? s.data() : {}),
       (e) => setError("No se puede leer la configuración de series: " + (e?.message || e))
     );
-    return () => { u1(); u2(); uCont.forEach((u) => u()); u4(); };
+    const uCont = seriesDelAnio(anioActual).map((serie) =>
+      onSnapshot(
+        doc(db, `${base}/finanzas_config`, `contador-${serie}-${anioActual}`),
+        (s) => setUltimos((u) => ({ ...u, [serie]: s.exists() ? Number(s.data().ultimo) || 0 : 0 })),
+        (e) => setError(`No se puede leer el contador ${serie}: ` + (e?.message || e))
+      )
+    );
+    return () => { u1(); u2(); u3(); uCont.forEach((u) => u()); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [db, tenantId, anioActual]);
 
   const fiscalCompleto = { ...FISCAL_DEFECTO, ...(fiscal || {}) };
@@ -670,7 +717,7 @@ export default function FacturasView({ db, tenantId, economias }) {
   const lista = useMemo(
     () =>
       facturas
-        .filter((f) => (anio === "todos" || anioDe(f) === anio) && (eco === "todas" || f.economia === eco) && (serieFiltro === "todas" || serieDe(f) === serieFiltro))
+        .filter((f) => (anio === "todos" || anioDe(f) === anio) && (serieFiltro === "todas" || serieDe(f) === serieFiltro) && (eco === "todas" || f.economia === eco))
         .map((f) => ({ ...f, calc: calcularFactura(f.lineas, f.retencion) }))
         .sort((a, b) => {
           // Borradores arriba; luego por fecha y número, de más reciente a más antigua.
@@ -680,7 +727,7 @@ export default function FacturasView({ db, tenantId, economias }) {
             String(b.numero || "").localeCompare(String(a.numero || ""))
           );
         }),
-    [facturas, anio, eco, serieFiltro]
+    [facturas, anio, serieFiltro, eco]
   );
   const totales = useMemo(() => {
     const v = lista.filter((f) => f.estado === "emitida");
@@ -694,11 +741,13 @@ export default function FacturasView({ db, tenantId, economias }) {
   }, [lista]);
 
   /* ---------- Acciones ---------- */
-  const guardarContador = (serie, ultimo, anio) =>
-    setDoc(doc(db, `${base}/finanzas_config`, `contador-${serie}-${anio}`), { ultimo, serie, anio, actualizadoEn: serverTimestamp() }, { merge: true });
-
+  const leerContador = async (serie, anioC) => {
+    const s = await getDoc(doc(db, `${base}/finanzas_config`, `contador-${serie}-${anioC}`));
+    return s.exists() ? Number(s.data().ultimo) || 0 : 0;
+  };
+  const guardarContador = (serie, ultimo, anioC) =>
+    setDoc(doc(db, `${base}/finanzas_config`, `contador-${serie}-${anioC}`), { ultimo, serie, anio: anioC, actualizadoEn: serverTimestamp() }, { merge: true });
   const guardarSeries = (datos) => setDoc(doc(db, `${base}/finanzas_config`, "series"), { ...datos, actualizadoEn: serverTimestamp() }, { merge: true });
-
   const guardarFiscal = (datos) => setDoc(doc(db, `${base}/proshop_config`, "fiscal"), { ...datos, actualizadoEn: serverTimestamp() }, { merge: true });
 
   const guardarBorrador = async (datos, id) => {
@@ -708,14 +757,16 @@ export default function FacturasView({ db, tenantId, economias }) {
 
   const emitir = async (datos, id) => {
     if (faltaFiscal(fiscal)) throw new Error("faltan el NIF o la dirección del emisor");
+    const serie = serieDe(datos);
+    const anioNum = anioDeFecha(datos.fechaExpedicion);
+    if (!seriesDelAnio(anioNum).includes(serie)) throw new Error(`la serie ${serie} no existe en ${anioNum}`);
+
     // 1) Guardar como borrador (si es nueva, para tener su id).
     let facId = id;
     if (facId) await updateDoc(doc(db, `${base}/finanzas_facturas`, facId), { ...datos, estado: "borrador" });
     else facId = (await addDoc(collection(db, `${base}/finanzas_facturas`), { ...datos, numero: null, estado: "borrador", creadoEn: serverTimestamp() })).id;
 
-    // 2) Número de su serie (transacción: nunca se repite).
-    const serie = serieDe(datos);
-    const anioNum = Number(String(datos.fechaExpedicion).slice(0, 4)) || new Date().getFullYear();
+    // 2) Número de su serie y año (transacción: nunca se repite).
     const refCont = doc(db, `${base}/finanzas_config`, `contador-${serie}-${anioNum}`);
     const refFac = doc(db, `${base}/finanzas_facturas`, facId);
     const numero = await runTransaction(db, async (tx) => {
@@ -750,13 +801,14 @@ export default function FacturasView({ db, tenantId, economias }) {
         factura_retencion: c.retImporte.toFixed(2),
         factura_total: c.total.toFixed(2),
         irpf_deductible: "no",
-        date: new Date((datos.fechaPago || datos.fechaExpedicion) + "T12:00:00").toISOString(),
+        date: new Date(datos.fechaExpedicion + "T12:00:00").toISOString(),
         entidad: eco === "club" ? "club" : "jmcf",
         negocio: eco === "club" ? null : eco,
         metodo_pago: eco === "club" ? "" : datos.formaPago || "",
         origen: "factura",
         factura_id: facId,
         factura_numero: numero,
+        factura_serie: serie,
         ticket_path: null,
         ticket_nombre: null,
         created_at: serverTimestamp(),
@@ -797,9 +849,9 @@ export default function FacturasView({ db, tenantId, economias }) {
     const sep = ";";
     const num = (n) => Number(n || 0).toFixed(2).replace(".", ",");
     const q = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-    const cab = ["Serie", "Número", "Fecha expedición", "Vencimiento", "Fecha operación", "Cliente", "NIF cliente", "Economía", "Base", "IVA", "Retención IRPF", "Total a pagar", "Forma de pago", "Fecha de pago", "Sustituye a", "Estado"];
+    const cab = ["Número", "Fecha expedición", "Vencimiento", "Serie", "Cliente", "NIF cliente", "Economía", "Base", "IVA", "Retención IRPF", "Total a pagar", "Forma de pago", "Observaciones", "Estado"];
     const filas = lista.map((f) =>
-      [q(serieDe(f)), q(f.numero || ""), q(fFecha(f.fechaExpedicion)), q(fFecha(f.vencimiento)), q(f.fechaOperacion), q(f.cliente?.nombre), q(f.cliente?.nif), q(nombreEco(f.economia)), num(f.calc.base), num(f.calc.cuota), num(f.calc.retImporte), num(f.calc.total), q(f.formaPago), q(fFecha(f.fechaPago)), q(f.sustituyeA), q(f.estado)].join(sep)
+      [q(f.numero || ""), q(fFecha(f.fechaExpedicion)), q(fFecha(f.vencimiento)), q(serieDe(f)), q(f.cliente?.nombre), q(f.cliente?.nif), q(nombreEco(f.economia)), num(f.calc.base), num(f.calc.cuota), num(f.calc.retImporte), num(f.calc.total), q(f.formaPago), q(f.observaciones), q(f.estado)].join(sep)
     );
     const blob = new Blob(["﻿" + [cab.map(q).join(sep), ...filas].join("\r\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
@@ -819,7 +871,7 @@ export default function FacturasView({ db, tenantId, economias }) {
         <div>
           <div style={{ fontWeight: 700, fontSize: 18, color: C.ink }}>Facturas</div>
           <div style={{ fontSize: 12, color: C.soft }}>
-            Próxima CGB ({fiscalCompleto.nombreComercial}): {numeroSerie("CGB", ultimos.CGB + 1, anioActual)} · Próxima LCDML ({fiscalDeSerie(fiscalCompleto, "LCDML", seriesCfg).nombreComercial}): {numeroSerie("LCDML", ultimos.LCDML + 1, anioActual)}
+            Próxima en {anioActual}: {seriesActuales.map((s) => numeroSerie(s, (ultimos[s] || 0) + 1, anioActual)).join(" · ")}
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -845,7 +897,7 @@ export default function FacturasView({ db, tenantId, economias }) {
           </select>
         </label>
         <label style={lbl}>Serie
-          <select style={{ ...inp, width: 160 }} value={serieFiltro} onChange={(e) => setSerieFiltro(e.target.value)}>
+          <select style={{ ...inp, width: 150 }} value={serieFiltro} onChange={(e) => setSerieFiltro(e.target.value)}>
             <option value="todas">Todas</option>
             {SERIE_IDS.map((id) => <option key={id} value={id}>{id}</option>)}
           </select>
@@ -872,7 +924,7 @@ export default function FacturasView({ db, tenantId, economias }) {
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>
             <tr>
-              <th style={th}>Serie</th><th style={th}>Número</th><th style={th}>Fecha</th><th style={th}>Cliente</th><th style={th}>Economía</th>
+              <th style={th}>Número</th><th style={th}>Fecha</th><th style={th}>Serie</th><th style={th}>Cliente</th><th style={th}>Economía</th>
               <th style={{ ...th, textAlign: "right" }}>Total</th><th style={th}>Estado</th><th style={th}></th>
             </tr>
           </thead>
@@ -884,9 +936,9 @@ export default function FacturasView({ db, tenantId, economias }) {
               const [bg, fg] = tonoEstado[f.estado] || tonoEstado.borrador;
               return (
                 <tr key={f.id} style={{ opacity: f.estado === "anulada" ? 0.65 : 1 }}>
-                  <td style={{ ...td, whiteSpace: "nowrap" }}>{serieDe(f)}</td>
                   <td style={{ ...td, fontWeight: 700, whiteSpace: "nowrap" }}>{f.numero || <span style={{ color: C.soft, fontWeight: 400 }}>—</span>}</td>
                   <td style={{ ...td, whiteSpace: "nowrap" }}>{fFecha(f.fechaExpedicion)}</td>
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>{serieDe(f)}</td>
                   <td style={td}>{f.cliente?.nombre || "—"}</td>
                   <td style={td}>{nombreEco(f.economia)}</td>
                   <td style={{ ...td, textAlign: "right", fontWeight: 700, whiteSpace: "nowrap", textDecoration: f.estado === "anulada" ? "line-through" : "none" }}>{eur(f.calc.total)}</td>
@@ -924,7 +976,15 @@ export default function FacturasView({ db, tenantId, economias }) {
         />
       )}
       {verFiscal && (
-        <DatosFiscalesModal fiscal={fiscal || {}} seriesCfg={seriesCfg} ultimos={ultimos} onClose={() => setVerFiscal(false)} onGuardar={guardarFiscal} onGuardarSeries={guardarSeries} onGuardarContador={guardarContador} />
+        <DatosFiscalesModal
+          fiscal={fiscal || {}}
+          seriesCfg={seriesCfg}
+          leerContador={leerContador}
+          onClose={() => setVerFiscal(false)}
+          onGuardar={guardarFiscal}
+          onGuardarSeries={guardarSeries}
+          onGuardarContador={guardarContador}
+        />
       )}
     </div>
   );
