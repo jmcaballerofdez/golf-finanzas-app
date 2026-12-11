@@ -2741,6 +2741,8 @@ function jtSegmentos(dI, hI, modo) {
 // Actividad propia de José (Pro Shop y clases Pro): no entra nunca en el informe de la Junta del club.
 // Cuota extraordinaria de socios para el nuevo bombeo (aprobada en asamblea): no se compara ni cuenta como ingreso del informe.
 const jtEsExtraBombeo = (...txt) => /bombeo|cuota extra/.test(vgNorm(txt.join(" ")));
+// Familias del TPV que no entran en el informe de la Junta: restauración y material usado.
+const jtEsAjena = (...txt) => /restauraci|material usado/.test(vgNorm(txt.join(" ")));
 const jtEsPropia = (...txt) => /pro ?shop|clases? pro|academia pro|plan profesional|avanzado a/.test(vgNorm(txt.join(" ")));
 async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
   const ids = new Set();
@@ -2759,7 +2761,7 @@ async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
       return s.exists() ? s.data().lineas || [] : [];
     } catch (e) { return []; }
   }));
-  return trozos.flat().filter((l) => !jtEsPropia(l.f, l.s, l.p) && !jtEsExtraBombeo(l.f, l.s, l.p));
+  return trozos.flat().filter((l) => !jtEsPropia(l.f, l.s, l.p) && !jtEsExtraBombeo(l.f, l.s, l.p) && !jtEsAjena(l.f, l.s));
 }
 
 function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
@@ -2796,7 +2798,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     const d = jtIso(aFecha(t.date));
     if (!d) return;
     if (jtEsPropia(t.category, t.subcategory, t.negocio)) return;
-    if (t.type === "income" && jtEsExtraBombeo(t.category, t.subcategory, t.description)) return;
+    if (t.type === "income" && (jtEsExtraBombeo(t.category, t.subcategory, t.description) || jtEsAjena(t.category, t.subcategory))) return;
     const esIng = t.type === "income";
     if (esIng && normTx(t.category).trim() === "ventas campo" && cob[d.slice(0, 7)] && d <= cob[d.slice(0, 7)]) return; // ya está en el TPV
     meter({
@@ -3611,8 +3613,8 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
   const [generando, setGenerando] = useState(null); // "excel" | "pdf" | "junta-pdf" | "junta-excel" | null
   const [error, setError] = useState("");
   const [jc, setJc] = useState(() => {
-    const base = { per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, comparativa: true, socios: true, evolgas: true, gastos: true, ingresos: false, tramos: false, proveedores: false, ventas: false, notas: false } };
-    try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta_v2") || "null"); return g ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : base; } catch (e) { return base; }
+    const base = { v: 3, per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, comparativa: true, socios: true, evolgas: true, gastos: true, ingresos: true, tramos: true, proveedores: true, ventas: true, notas: false } };
+    try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta_v2") || "null"); return g ? (g.v === 3 ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : { ...base, ...g, v: 3, sec: base.sec }) : base; } catch (e) { return base; }
   });
   useEffect(() => { try { localStorage.setItem("golfb_informe_junta_v2", JSON.stringify(jc)); } catch (e) { /* sin almacenamiento: no pasa nada */ } }, [jc]);
   const catsJunta = useMemo(() => {
