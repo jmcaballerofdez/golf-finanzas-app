@@ -2737,6 +2737,8 @@ function jtSegmentos(dI, hI, modo) {
 }
 
 // Lee de Firestore los meses de ventas del TPV que hacen falta (el periodo y su comparación).
+// Actividad propia de José (Pro Shop y clases Pro): no entra nunca en el informe de la Junta del club.
+const jtEsPropia = (...txt) => /pro ?shop|clases? pro|academia pro|plan profesional|avanzado a/.test(vgNorm(txt.join(" ")));
 async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
   const ids = new Set();
   const dI = jtIso(desde), hI = jtIso(hasta);
@@ -2754,7 +2756,7 @@ async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
       return s.exists() ? s.data().lineas || [] : [];
     } catch (e) { return []; }
   }));
-  return trozos.flat();
+  return trozos.flat().filter((l) => !jtEsPropia(l.f, l.s, l.p));
 }
 
 function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
@@ -2790,6 +2792,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   transacciones.forEach((t) => {
     const d = jtIso(aFecha(t.date));
     if (!d) return;
+    if (jtEsPropia(t.category, t.subcategory, t.negocio)) return;
     const esIng = t.type === "income";
     if (esIng && normTx(t.category).trim() === "ventas campo" && cob[d.slice(0, 7)] && d <= cob[d.slice(0, 7)]) return; // ya está en el TPV
     meter({
