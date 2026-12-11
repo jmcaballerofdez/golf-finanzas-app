@@ -2878,7 +2878,13 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   if (P.filtroGas) notas.push(`Informe filtrado. Gastos incluidos: ${[...P.filtroGas].join(", ") || "ninguno"}.`);
   if (tramos.some((t) => t.parcial)) notas.push("Los tramos de los extremos son parciales: empiezan o acaban dentro del periodo elegido.");
 
+  // Evolución de socios: cuotas mensuales sociales cobradas cada mes (sin la cuota extra de bombeo)
+  const esCuotaSocio = (l) => vgNorm(l.f).trim() === "cuotas" && /mensual/.test(vgNorm(l.s)) && !/bombeo|extra/.test(vgNorm(`${l.s} ${l.p}`));
+  const nCuotas = (a, b) => Math.round(ventas.filter((l) => esCuotaSocio(l) && l.d >= a && l.d <= b).reduce((t, l) => t + Number(l.c || 0), 0));
+  const socios = jtSegmentos(dI, hI, "mes").map((sg) => ({ label: sg.label, parcial: sg.parcial, a: nCuotas(sg.from, sg.to), b: comp ? nCuotas(desplazar(sg.from), desplazar(sg.to)) : 0 }));
+
   return {
+    socios,
     P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
     mensual, tramos, notas, filas, nTx: filas.filter((f) => f.ea && f.fuente === "Transacciones").length, nTPV: filas.filter((f) => f.ea && esTPV(f)).length,
   };
@@ -2949,6 +2955,37 @@ function jtGrafico(doc, x, y, w, h, tramos, opciones) {
     doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris);
     if (n <= 16 || i % 2 === 0) doc.text(t.label, cx, py + ph + 13, { align: "center" });
   });
+}
+
+// Gráfico de líneas con el eje ajustado al rango de los datos (para ver cambios pequeños, como el nº de socios)
+function jtLineas(doc, x, y, w, h, pts, series) {
+  const vals = pts.flatMap((p) => series.map((s2) => p[s2.clave] || 0)).filter((v) => v > 0);
+  if (!vals.length) return;
+  const lo0 = Math.min(...vals), hi0 = Math.max(...vals);
+  const rango = Math.max(hi0 - lo0, 4), paso = Math.max(1, Math.ceil(rango / 3));
+  const lo = Math.floor(lo0 / paso) * paso - paso, hi = lo + paso * 5;
+  const izq = 34, abajo = 20, px = x + izq, pw = w - izq - 8, py = y, ph = h - abajo;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+  for (let i = 0; i <= 5; i++) {
+    const yy = py + ph - (ph * i) / 5;
+    jtTrazo(doc, JT_C.regla, 0.4);
+    if (i === 0) doc.line(px, yy, px + pw, yy); else { doc.setLineDashPattern([1, 2.5], 0); doc.line(px, yy, px + pw, yy); doc.setLineDashPattern([], 0); }
+    jtColor(doc, JT_C.gris); doc.text(String(lo + paso * i), px - 6, yy + 2.5, { align: "right" });
+  }
+  const n = Math.max(1, pts.length), gw = pw / n;
+  const X = (i) => px + gw * i + gw / 2, Y = (v) => py + ph - (ph * (v - lo)) / (hi - lo);
+  series.slice().reverse().forEach((s2) => {
+    jtTrazo(doc, s2.color, s2.grosor || 1.8);
+    let prev = null;
+    pts.forEach((p, i) => { const v = p[s2.clave] || 0; if (v > 0) { if (prev) doc.line(prev[0], prev[1], X(i), Y(v)); prev = [X(i), Y(v)]; } });
+    pts.forEach((p, i) => {
+      const v = p[s2.clave] || 0; if (v <= 0) return;
+      jtRelleno(doc, s2.color); doc.circle(X(i), Y(v), 2.2, "F");
+      if (s2.etiquetas) { doc.setFontSize(7.5); doc.setFont("helvetica", "bold"); jtColor(doc, s2.color); doc.text(String(v), X(i), Y(v) - 6, { align: "center" }); }
+    });
+  });
+  doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris);
+  pts.forEach((p, i) => { if (n <= 16 || i % 2 === 0) doc.text(p.label, X(i), py + ph + 13, { align: "center" }); });
 }
 
 function jtLeyenda(doc, x, y, items) {
@@ -3083,7 +3120,7 @@ async function jtPDF(D, sec, meta) {
   }
 
   // ---------- Resumen ----------
-  {
+  if (sec.resumen !== false) {
     const y0 = pagina(sig(), "Lo esencial del periodo", D.catsIng[0] ? `${D.catsIng[0].k} aporta el ${D.tot.ing > 0 ? ((D.catsIng[0].a / D.tot.ing) * 100).toFixed(0) : 0} % de los ingresos.` : "");
     const wK = wc / 4;
     const vIng = jtPct(D.tot.ing, D.tot.ingA), vGas = D.hayAntGas ? jtPct(D.tot.gas, D.tot.gasA) : null;
@@ -3119,8 +3156,82 @@ async function jtPDF(D, sec, meta) {
     });
   }
 
+  // ---------- Evolución de socios ----------
+  if (sec.socios && D.socios.some((x) => x.a > 0)) {
+    const yA = D.dI.slice(0, 4), yB = D.dA.slice(0, 4);
+    const ss = D.socios, act = ss.filter((x) => x.a > 0), par = ss.filter((x) => x.a > 0 && x.b > 0);
+    const media = (arr, k) => (arr.length ? arr.reduce((t, x) => t + x[k], 0) / arr.length : 0);
+    const sg = (v) => (v > 0 ? `+${v}` : String(v));
+    const y0 = pagina(sig(), "Evolución de socios", "Cuotas sociales mensuales cobradas cada mes: una por socio o unidad familiar. No incluye la cuota extra de bombeo.");
+    const ult = act[act.length - 1], prim = act[0];
+    const mA = Math.round(media(par.length ? par : act, "a")), mB = Math.round(media(par, "b"));
+    const k = [
+      ["MEDIA MENSUAL DE SOCIOS", String(mA), comp && mB ? `${sg(mA - mB)} vs ${yB} (${mB})` : "", colVar(mA - mB, false)],
+      ["ÚLTIMO MES COBRADO", String(ult.a), comp && ult.b ? `${sg(ult.a - ult.b)} vs mismo mes de ${yB} (${ult.b})` : ult.label, colVar(ult.a - ult.b, false)],
+      ["EN EL PERIODO", `${prim.a} → ${ult.a}`, `${sg(ult.a - prim.a)} entre ${prim.label} y ${ult.label}`, colVar(ult.a - prim.a, false)],
+    ];
+    const wK = wc / 3;
+    k.forEach((c, i) => {
+      const x = xc + i * wK + (i ? 14 : 0);
+      if (i) { jtTrazo(doc, JT_C.regla, 0.6); doc.line(xc + i * wK, y0 - 4, xc + i * wK, y0 + 54); }
+      cifra(x, y0 + 8, c[0], c[1], c[2], c[3]);
+    });
+    const yG = y0 + 92;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text("SOCIOS MES A MES", xc, yG);
+    jtLeyenda(doc, xc + wc - (comp ? 120 : 60), yG, [{ nombre: yA, color: JT_C.bosque, marca: true }, ...(comp ? [{ nombre: yB, color: JT_C.arcilla, marca: true }] : [])]);
+    jtLineas(doc, xc, yG + 12, wc, 190, ss, [{ clave: "a", color: JT_C.bosque, etiquetas: true }, ...(comp ? [{ clave: "b", color: JT_C.arcilla, grosor: 1.4 }] : [])]);
+    const cab = ["", ...ss.map((x) => x.label)];
+    const cuerpo = [[{ content: yA, styles: { fontStyle: "bold" } }, ...ss.map((x) => (x.a ? String(x.a) : "—"))]];
+    if (comp) {
+      cuerpo.push([{ content: yB, styles: { textColor: JT_C.gris } }, ...ss.map((x) => (x.b ? String(x.b) : "—"))]);
+      cuerpo.push([{ content: "Diferencia", styles: { fontStyle: "bold" } }, ...ss.map((x) => (x.a && x.b ? sg(x.a - x.b) : "—"))]);
+    }
+    autoTable(doc, {
+      ...tablaBase, ...ganchoLibro, startY: yG + 222, head: [cab], body: cuerpo,
+      styles: { ...tablaBase.styles, fontSize: 7.8, cellPadding: { top: 3.6, bottom: 3.6, left: 2, right: 2 } },
+      columnStyles: { 0: { cellWidth: 58 }, ...Object.fromEntries(ss.map((_, i) => [i + 1, { halign: "right" }])) },
+      didParseCell: (d) => { cabDer(d); if (d.section === "body" && d.row.index === 2 && d.column.index > 0) { const t = String(d.cell.raw); if (t.startsWith("+")) d.cell.styles.textColor = JT_C.bosque; else if (t.startsWith("-")) d.cell.styles.textColor = JT_C.arcilla; } },
+    });
+  }
+
+  // ---------- Evolución de gastos: mismo periodo, año contra año ----------
+  if (sec.evolgas && D.mensual.some((x) => x.gas > 0)) {
+    const yA = D.dI.slice(0, 4), yB = D.dA.slice(0, 4), ms = D.mensual;
+    const f0 = (v) => new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0, useGrouping: "always" }).format(Math.round(v || 0)).replace(/ /g, " ");
+    const sg = (v) => (Math.round(v) > 0 ? `+${f0(v)}` : f0(v));
+    const conB = comp && D.hayAntGas;
+    const y0 = pagina(sig(), "Evolución de los gastos", conB ? `Mismo periodo de ${yA} y de ${yB}, mes a mes. Una variación negativa es un gasto menor.` : "Gasto mes a mes en el periodo.");
+    const vGas = conB ? jtPct(D.tot.gas, D.tot.gasA) : null;
+    const dif = D.tot.gas - D.tot.gasA;
+    cifra(xc, y0 + 8, `GASTOS ${yA}`, jtEur0(D.tot.gas), "", null);
+    if (conB) {
+      cifra(xc + wc / 3 + 14, y0 + 8, `GASTOS ${yB}`, jtEur0(D.tot.gasA), "", null);
+      cifra(xc + (2 * wc) / 3 + 14, y0 + 8, "DIFERENCIA", `${dif > 0 ? "+" : ""}${jtEur0(dif)}`, jtPctTxt(vGas), colVar(vGas, true), dif > 0 ? JT_C.arcilla : JT_C.bosque);
+    }
+    const yG = y0 + 92;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text("GASTO MENSUAL", xc, yG);
+    jtLeyenda(doc, xc + wc - (conB ? 150 : 70), yG, [{ nombre: yA, color: JT_C.arena }, ...(conB ? [{ nombre: `${yB} (marca)`, color: JT_C.arcilla, marca: true }] : [])]);
+    jtGrafico(doc, xc, yG + 10, wc, 180, ms, { claveA: "gas", claveComp: conB ? "gasA" : null, colComp: JT_C.arcilla, resaltarMax: true });
+    const cab = ["€", ...ms.map((x) => x.label), "Total"];
+    const cuerpo = [[{ content: yA, styles: { fontStyle: "bold" } }, ...ms.map((x) => (x.gas ? f0(x.gas) : "—")), { content: f0(D.tot.gas), styles: { fontStyle: "bold" } }]];
+    if (conB) {
+      cuerpo.push([{ content: yB, styles: { textColor: JT_C.gris } }, ...ms.map((x) => (x.gasA ? f0(x.gasA) : "—")), { content: f0(D.tot.gasA), styles: { textColor: JT_C.gris } }]);
+      cuerpo.push([{ content: "Diferencia", styles: { fontStyle: "bold" } }, ...ms.map((x) => (x.gas && x.gasA ? sg(x.gas - x.gasA) : "—")), { content: sg(dif), styles: { fontStyle: "bold" } }]);
+      cuerpo.push([{ content: "Variación", styles: { textColor: JT_C.gris } }, ...ms.map((x) => (x.gas && x.gasA ? jtPctTxt(jtPct(x.gas, x.gasA)).replace(" %", "%") : "—")), { content: jtPctTxt(vGas).replace(" %", "%"), styles: { textColor: JT_C.gris } }]);
+    }
+    autoTable(doc, {
+      ...tablaBase, ...ganchoLibro, startY: yG + 208, head: [cab], body: cuerpo,
+      styles: { ...tablaBase.styles, fontSize: 7, cellPadding: { top: 3.4, bottom: 3.4, left: 1.5, right: 1.5 } },
+      columnStyles: { 0: { cellWidth: 46 }, ...Object.fromEntries([...ms, 0].map((_, i) => [i + 1, { halign: "right" }])) },
+      didParseCell: (d) => {
+        cabDer(d);
+        if (d.section === "body" && d.column.index > 0 && (d.row.index === 2 || d.row.index === 3)) { const t = String(d.cell.raw && d.cell.raw.content != null ? d.cell.raw.content : d.cell.raw); if (t.startsWith("+")) d.cell.styles.textColor = JT_C.arcilla; else if (t.startsWith("-")) d.cell.styles.textColor = JT_C.bosque; }
+      },
+    });
+  }
+
   // ---------- Evolución por tramos ----------
-  if (D.tramos.length) {
+  if (sec.tramos && D.tramos.length) {
     const nombreSeg = { mes: "mes a mes", trimestre: "trimestre a trimestre", semestre: "semestre a semestre", anio: "año a año" }[D.P.segmento];
     const trozos = [];
     for (let i = 0; i < D.tramos.length; i += 8) trozos.push(D.tramos.slice(i, i + 8));
@@ -3439,10 +3550,10 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
   const [generando, setGenerando] = useState(null); // "excel" | "pdf" | "junta-pdf" | "junta-excel" | null
   const [error, setError] = useState("");
   const [jc, setJc] = useState(() => {
-    const base = { per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { ingresos: true, gastos: true, proveedores: true, ventas: true, notas: true } };
-    try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta") || "null"); return g ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : base; } catch (e) { return base; }
+    const base = { per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, socios: true, evolgas: true, gastos: true, ingresos: false, tramos: false, proveedores: false, ventas: false, notas: false } };
+    try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta_v2") || "null"); return g ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : base; } catch (e) { return base; }
   });
-  useEffect(() => { try { localStorage.setItem("golfb_informe_junta", JSON.stringify(jc)); } catch (e) { /* sin almacenamiento: no pasa nada */ } }, [jc]);
+  useEffect(() => { try { localStorage.setItem("golfb_informe_junta_v2", JSON.stringify(jc)); } catch (e) { /* sin almacenamiento: no pasa nada */ } }, [jc]);
   const catsJunta = useMemo(() => {
     const ing = new Set(JT_FAMILIAS_TPV_NOMBRES), gas = new Set();
     transacciones.forEach((t) => { if (t.type === "income") ing.add(jtCatIng(t.category)); else gas.add(String(t.category || "Sin categoría")); });
@@ -3590,7 +3701,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
           </label>
           <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600, marginBottom: 6 }}>Secciones del PDF</div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginBottom: 12 }}>
-            {[["ingresos", "Ingresos"], ["gastos", "Gastos"], ["proveedores", "Proveedores"], ["ventas", "Ventas del TPV"], ["notas", "Notas y criterios"]].map(([k, t]) => (
+            {[["resumen", "Resumen del periodo"], ["socios", "Evolución de socios"], ["evolgas", "Evolución de gastos (año contra año)"], ["gastos", "Gastos por partida"], ["ingresos", "Ingresos por partida"], ["tramos", "Tabla por tramos"], ["proveedores", "Proveedores"], ["ventas", "Ventas del TPV"], ["notas", "Notas y criterios"]].map(([k, t]) => (
               <label key={k} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: theme.ink, cursor: "pointer" }}>
                 <input type="checkbox" checked={!!jc.sec[k]} onChange={(e) => setJc({ ...jc, sec: { ...jc.sec, [k]: e.target.checked } })} /> {t}
               </label>
