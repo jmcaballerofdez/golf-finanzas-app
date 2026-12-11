@@ -2886,7 +2886,21 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   const nCuotas = (a, b) => Math.round(ventas.filter((l) => esCuotaSocio(l) && l.d >= a && l.d <= b).reduce((t, l) => t + Number(l.c || 0), 0));
   const socios = jtSegmentos(dI, hI, "mes").map((sg) => ({ label: sg.label, parcial: sg.parcial, a: nCuotas(sg.from, sg.to), b: comp ? nCuotas(desplazar(sg.from), desplazar(sg.to)) : 0 }));
 
+  // Presupuesto 2026 repartido por meses sobre el periodo (sin amortizaciones, provisiones ni fondo de indemnización, que no son gasto de caja)
+  let ppto = { ok: false, ing: 0, gas: 0 };
+  if (dI.slice(0, 4) === "2026" && hI.slice(0, 4) === "2026") {
+    let frac = 0;
+    for (let m = 1; m <= 12; m++) {
+      const ini = `2026-${String(m).padStart(2, "0")}-01`, fin = vgFinMes(2026, m);
+      const a = ini < dI ? dI : ini, b = fin > hI ? hI : fin;
+      if (a <= b) frac += (vgDiasEntre(a, b) + 1) / (vgDiasEntre(ini, fin) + 1) / 12;
+    }
+    const noCaja = (x) => /amortiz|indemniz|provisi/.test(vgNorm(x.n));
+    ppto = { ok: true, frac, ing: jtR(PRESUP_2026.filter((x) => x.t === "i").reduce((t, x) => t + x.p26, 0) * frac), gas: jtR(PRESUP_2026.filter((x) => x.t === "g" && !noCaja(x)).reduce((t, x) => t + x.p26, 0) * frac) };
+  }
+
   return {
+    ppto,
     socios,
     P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
     mensual, tramos, notas, filas, nTx: filas.filter((f) => f.ea && f.fuente === "Transacciones").length, nTPV: filas.filter((f) => f.ea && esTPV(f)).length,
@@ -3157,6 +3171,50 @@ async function jtPDF(D, sec, meta) {
       doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text(n[0].toUpperCase(), x, yG + 250);
       doc.setFont("times", "italic"); doc.setFontSize(11); jtColor(doc, JT_C.tinta); doc.text(doc.splitTextToSize(n[1], wN - 20), x, yG + 266);
     });
+  }
+
+  // ---------- Ingresos y gastos: año anterior y presupuesto ----------
+  if (sec.comparativa !== false) {
+    const yA = D.dI.slice(0, 4), yB = D.dA.slice(0, 4), conB = comp, conBG = comp && D.hayAntGas, P0 = D.ppto;
+    const y0 = pagina(sig(), "Ingresos y gastos del periodo", `${jtFechaCorta(D.dI)} – ${jtFechaCorta(D.hI)}, frente al mismo periodo de ${yB}${P0.ok ? " y al presupuesto 2026" : ""}.`);
+    const sg = (v) => `${v > 0 ? "+" : v < 0 ? "-" : ""}${jtEur0(Math.abs(v))}`;
+    const dv = (real, ref, ok) => (ok ? `${sg(real - ref)} (${jtPctTxt(jtPct(real, ref))})` : "—");
+    const res = D.tot.res, resB = D.tot.resA, resP = P0.ing - P0.gas;
+    const cuerpo = [
+      [{ content: "Ingresos", styles: { fontStyle: "bold" } }, jtEur0(D.tot.ing), conB ? jtEur0(D.tot.ingA) : "—", dv(D.tot.ing, D.tot.ingA, conB && D.tot.ingA > 0), P0.ok ? jtEur0(P0.ing) : "—", dv(D.tot.ing, P0.ing, P0.ok && P0.ing > 0)],
+      [{ content: "Gastos", styles: { fontStyle: "bold" } }, jtEur0(D.tot.gas), conBG ? jtEur0(D.tot.gasA) : "—", dv(D.tot.gas, D.tot.gasA, conBG), P0.ok ? jtEur0(P0.gas) : "—", dv(D.tot.gas, P0.gas, P0.ok && P0.gas > 0)],
+      [{ content: "Resultado", styles: { fontStyle: "bold" } }, jtEur0(res), conB && conBG ? jtEur0(resB) : "—", conB && conBG ? sg(res - resB) : "—", P0.ok ? jtEur0(resP) : "—", P0.ok ? sg(res - resP) : "—"],
+    ];
+    autoTable(doc, {
+      ...tablaBase, ...ganchoLibro, startY: y0, head: [["", yA, yB, `Dif. vs ${yB}`, "Presupuesto", "Dif. vs presup."]], body: cuerpo,
+      columnStyles: { 0: { cellWidth: 62 }, 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
+      didParseCell: (d) => {
+        cabDer(d);
+        if (d.section === "body" && (d.column.index === 3 || d.column.index === 5)) {
+          const t = String(d.cell.raw);
+          const gasto = d.row.index === 1;
+          if (t.startsWith("+")) d.cell.styles.textColor = gasto ? JT_C.arcilla : JT_C.bosque; else if (t.startsWith("-")) d.cell.styles.textColor = gasto ? JT_C.bosque : JT_C.arcilla;
+        }
+      },
+    });
+    // Barras comparativas: año anterior, año actual y presupuesto
+    let yy = doc.lastAutoTable.finalY + 34;
+    const bloque = (titulo, vA, vB, vP, hayB, hayP) => {
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text(titulo, xc, yy);
+      const filas = [[yB, vB, JT_C.salvia, hayB], [yA, vA, JT_C.bosque, true], ["Presupuesto", vP, JT_C.arena, hayP]].filter((f) => f[3]);
+      const max = Math.max(1, ...filas.map((f) => f[1])), wb = wc - 150;
+      filas.forEach((f, i) => {
+        const by = yy + 10 + i * 20;
+        doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); jtColor(doc, JT_C.tinta); doc.text(String(f[0]), xc, by + 10);
+        jtRelleno(doc, f[2]); doc.rect(xc + 70, by, Math.max(1, (wb * f[1]) / max), 13, "F");
+        doc.setFont("helvetica", "bold"); doc.text(jtEur0(f[1]), xc + 70 + Math.max(1, (wb * f[1]) / max) + 6, by + 10);
+      });
+      yy += 16 + filas.length * 20 + 22;
+    };
+    bloque("INGRESOS", D.tot.ing, D.tot.ingA, P0.ing, conB && D.tot.ingA > 0, P0.ok);
+    bloque("GASTOS", D.tot.gas, D.tot.gasA, P0.gas, conBG, P0.ok);
+    doc.setFont("helvetica", "italic"); doc.setFontSize(7.8); jtColor(doc, JT_C.gris);
+    doc.text(doc.splitTextToSize(`Sin la cuota extraordinaria de bombeo. ${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
   }
 
   // ---------- Evolución de socios ----------
@@ -3553,7 +3611,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
   const [generando, setGenerando] = useState(null); // "excel" | "pdf" | "junta-pdf" | "junta-excel" | null
   const [error, setError] = useState("");
   const [jc, setJc] = useState(() => {
-    const base = { per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, socios: true, evolgas: true, gastos: true, ingresos: false, tramos: false, proveedores: false, ventas: false, notas: false } };
+    const base = { per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, comparativa: true, socios: true, evolgas: true, gastos: true, ingresos: false, tramos: false, proveedores: false, ventas: false, notas: false } };
     try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta_v2") || "null"); return g ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : base; } catch (e) { return base; }
   });
   useEffect(() => { try { localStorage.setItem("golfb_informe_junta_v2", JSON.stringify(jc)); } catch (e) { /* sin almacenamiento: no pasa nada */ } }, [jc]);
@@ -3704,7 +3762,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
           </label>
           <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600, marginBottom: 6 }}>Secciones del PDF</div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginBottom: 12 }}>
-            {[["resumen", "Resumen del periodo"], ["socios", "Evolución de socios"], ["evolgas", "Evolución de gastos (año contra año)"], ["gastos", "Gastos por partida"], ["ingresos", "Ingresos por partida"], ["tramos", "Tabla por tramos"], ["proveedores", "Proveedores"], ["ventas", "Ventas del TPV"], ["notas", "Notas y criterios"]].map(([k, t]) => (
+            {[["resumen", "Resumen del periodo"], ["comparativa", "Ingresos y gastos vs año anterior y presupuesto"], ["socios", "Evolución de socios"], ["evolgas", "Evolución de gastos (año contra año)"], ["gastos", "Gastos por partida"], ["ingresos", "Ingresos por partida"], ["tramos", "Tabla por tramos"], ["proveedores", "Proveedores"], ["ventas", "Ventas del TPV"], ["notas", "Notas y criterios"]].map(([k, t]) => (
               <label key={k} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: theme.ink, cursor: "pointer" }}>
                 <input type="checkbox" checked={!!jc.sec[k]} onChange={(e) => setJc({ ...jc, sec: { ...jc.sec, [k]: e.target.checked } })} /> {t}
               </label>
