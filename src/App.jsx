@@ -3439,7 +3439,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
   const [generando, setGenerando] = useState(null); // "excel" | "pdf" | "junta-pdf" | "junta-excel" | null
   const [error, setError] = useState("");
   const [jc, setJc] = useState(() => {
-    const base = { segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { ingresos: true, gastos: true, proveedores: true, ventas: true, notas: true } };
+    const base = { per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { ingresos: true, gastos: true, proveedores: true, ventas: true, notas: true } };
     try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta") || "null"); return g ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : base; } catch (e) { return base; }
   });
   useEffect(() => { try { localStorage.setItem("golfb_informe_junta", JSON.stringify(jc)); } catch (e) { /* sin almacenamiento: no pasa nada */ } }, [jc]);
@@ -3485,12 +3485,35 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
     setGenerando(null);
   };
 
+  // Periodo propio del informe de la Junta (independiente del selector de arriba)
+  const perJ = useMemo(() => {
+    const h = new Date(); const y = h.getFullYear(), m = h.getMonth();
+    const ini = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+    const fin = (d) => { const x = new Date(d); x.setHours(23, 59, 59, 999); return x; };
+    const pd = (t) => { const q = String(t || "").split("-"); return q.length === 3 ? new Date(Number(q[0]), Number(q[1]) - 1, Number(q[2])) : null; };
+    const tr = Math.floor(m / 3) * 3;
+    let d, f;
+    switch (jc.per) {
+      case "mes": d = new Date(y, m, 1); f = h; break;
+      case "mesant": d = new Date(y, m - 1, 1); f = new Date(y, m, 0); break;
+      case "trim": d = new Date(y, tr, 1); f = h; break;
+      case "trimant": d = new Date(y, tr - 3, 1); f = new Date(y, tr, 0); break;
+      case "anio": d = new Date(y, 0, 1); f = h; break;
+      case "anioant": d = new Date(y - 1, 0, 1); f = new Date(y - 1, 11, 31); break;
+      case "custom": d = pd(jc.d1); f = pd(jc.d2); break;
+      case "ytdant": default: d = new Date(y, 0, 1); f = m === 0 ? h : new Date(y, m, 0); break;
+    }
+    if (!d || !f || isNaN(d) || isNaN(f) || f < d) return { desde: null, hasta: null, ok: false };
+    return { desde: ini(d), hasta: fin(f), ok: true };
+  }, [jc.per, jc.d1, jc.d2]);
+
   const generarJunta = async (formato) => {
     setError(""); setGenerando(`junta-${formato}`);
     try {
-      const ventas = await jtCargarVentas(tenantId, "ventas_gcr", desde, hasta, jc.comparar);
+      if (!perJ.ok) { setError("Elige un periodo válido para el informe de la Junta (la fecha de fin no puede ser anterior a la de inicio)."); setGenerando(null); return; }
+      const ventas = await jtCargarVentas(tenantId, "ventas_gcr", perJ.desde, perJ.hasta, jc.comparar);
       const D = jtConstruir({
-        transacciones, ventas, desde, hasta,
+        transacciones, ventas, desde: perJ.desde, hasta: perJ.hasta,
         params: {
           segmento: jc.segmento, comparar: jc.comparar, topProv: Number(jc.topProv) || 15,
           filtroIng: jc.excIng.length ? new Set(catsJunta.ing.filter((c) => !jc.excIng.includes(c))) : null,
@@ -3522,7 +3545,22 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
         <Card style={{ borderTop: `3px solid ${theme.accent}` }}>
           <div style={{ fontWeight: 700, color: theme.ink, fontSize: 16 }}>Informe para la Junta Directiva</div>
           <div style={{ fontSize: 12.5, color: theme.inkSoft, margin: "4px 0 14px", lineHeight: 1.5 }}>
-            Se genera con el periodo elegido arriba y los ajustes de aquí, que se recuerdan para la próxima vez. Mezcla las ventas del TPV con lo registrado en Finanzas.
+            Elige aquí abajo el periodo del informe (no depende del selector de arriba). Los ajustes se recuerdan para la próxima vez. Mezcla las ventas del TPV con lo registrado en Finanzas.
+          </div>
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ ...rotuloJ, marginBottom: 6 }}>Periodo del informe</div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              {[["ytdant", "Enero – mes anterior"], ["mes", "Mes en curso"], ["mesant", "Mes anterior"], ["trim", "Trimestre en curso"], ["trimant", "Trimestre anterior"], ["anio", "Año en curso"], ["anioant", "Año anterior"], ["custom", "Personalizado"]].map(([v, t]) => (
+                <button key={v} type="button" onClick={() => setJc({ ...jc, per: v, d1: jc.d1 || jtIso(perJ.desde || new Date()), d2: jc.d2 || jtIso(perJ.hasta || new Date()) })}
+                  style={{ padding: "6px 12px", borderRadius: 999, border: `1px solid ${jc.per === v ? theme.accent : theme.border}`, background: jc.per === v ? theme.accent : theme.surface, color: jc.per === v ? "#fff" : theme.inkSoft, fontWeight: 600, fontSize: 12.5, cursor: "pointer" }}>{t}</button>
+              ))}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 }}>
+              <input type="date" style={{ ...campoJ, width: 160 }} value={jc.per === "custom" ? jc.d1 : jtIso(perJ.desde)} disabled={jc.per !== "custom"} onChange={(e) => setJc({ ...jc, d1: e.target.value })} />
+              <span style={{ color: theme.inkSoft, fontSize: 13 }}>→</span>
+              <input type="date" style={{ ...campoJ, width: 160 }} value={jc.per === "custom" ? jc.d2 : jtIso(perJ.hasta)} disabled={jc.per !== "custom"} onChange={(e) => setJc({ ...jc, d2: e.target.value })} />
+              {!perJ.ok && <span style={{ color: "#b3261e", fontSize: 12.5 }}>Fechas no válidas: el fin debe ser igual o posterior al inicio.</span>}
+            </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12, marginBottom: 12 }}>
             <label style={rotuloJ}>Segmentar el periodo
