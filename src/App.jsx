@@ -2819,6 +2819,19 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   tot.res = jtR(tot.ing - tot.gas);
   tot.resA = jtR(tot.ingA - tot.gasA);
   tot.margen = tot.ing > 0 ? (tot.res / tot.ing) * 100 : null;
+  // Referencia de gastos 2025: Pérdidas y Ganancias de 2025 (año completo), repartida por meses. Sin amortizaciones, provisiones ni fondo de indemnización.
+  const gasPyG = P.comparar === "anioant" && dA.slice(0, 4) === "2025" && hA.slice(0, 4) === "2025";
+  const gasAnual25 = PRESUP_2026.filter((x) => x.t === "g" && !/amortiz|indemniz|provisi/.test(vgNorm(x.n))).reduce((t, x) => t + x.e25, 0);
+  const fracAnio = (a, b) => {
+    let f = 0;
+    for (let m = 1; m <= 12; m++) {
+      const ini = `${a.slice(0, 4)}-${String(m).padStart(2, "0")}-01`, fin = vgFinMes(Number(a.slice(0, 4)), m);
+      const x = ini < a ? a : ini, y = fin > b ? b : fin;
+      if (x <= y) f += (vgDiasEntre(x, y) + 1) / (vgDiasEntre(ini, fin) + 1) / 12;
+    }
+    return f;
+  };
+  if (gasPyG) { tot.gasA = jtR(gasAnual25 * fracAnio(dA, hA)); tot.resA = jtR(tot.ingA - tot.gasA); }
   const hayAnt = comp && tot.ingA > 0, hayAntGas = comp && tot.gasA > 0;
   const cmpLabel = !comp ? "" : P.comparar === "anioant" ? "año anterior" : "periodo anterior";
 
@@ -2866,8 +2879,9 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     r.res = jtR(r.ing - r.gas);
     return r;
   });
-  const mensual = porTramo(tramosGraf);
-  const tramos = P.segmento === "total" ? [] : porTramo(jtSegmentos(dI, hI, P.segmento));
+  const aPyG = (arr) => { if (gasPyG) arr.forEach((r) => { r.gasA = jtR(gasAnual25 * fracAnio(desplazar(r.from), desplazar(r.to))); }); return arr; };
+  const mensual = aPyG(porTramo(tramosGraf));
+  const tramos = P.segmento === "total" ? [] : aPyG(porTramo(jtSegmentos(dI, hI, P.segmento)));
 
   // Notas automáticas sobre la calidad de los datos
   const notas = [];
@@ -2904,7 +2918,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   return {
     ppto,
     socios,
-    P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
+    gasPyG, P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
     mensual, tramos, notas, filas, nTx: filas.filter((f) => f.ea && f.fuente === "Transacciones").length, nTPV: filas.filter((f) => f.ea && esTPV(f)).length,
   };
 }
@@ -3216,7 +3230,7 @@ async function jtPDF(D, sec, meta) {
     bloque("INGRESOS", D.tot.ing, D.tot.ingA, P0.ing, conB && D.tot.ingA > 0, P0.ok);
     bloque("GASTOS", D.tot.gas, D.tot.gasA, P0.gas, conBG, P0.ok);
     doc.setFont("helvetica", "italic"); doc.setFontSize(7.8); jtColor(doc, JT_C.gris);
-    doc.text(doc.splitTextToSize(`Sin la cuota extraordinaria de bombeo. ${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
+    doc.text(doc.splitTextToSize(`Sin la cuota extraordinaria de bombeo. ${D.gasPyG ? "Gastos de 2025: cuenta de Pérdidas y Ganancias de 2025 (año completo repartido por meses, sin amortizaciones ni provisiones). " : ""}${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
   }
 
   // ---------- Evolución de socios ----------
@@ -3263,7 +3277,7 @@ async function jtPDF(D, sec, meta) {
     const f0 = (v) => new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0, useGrouping: "always" }).format(Math.round(v || 0)).replace(/ /g, " ");
     const sg = (v) => (Math.round(v) > 0 ? `+${f0(v)}` : f0(v));
     const conB = comp && D.hayAntGas;
-    const y0 = pagina(sig(), "Evolución de los gastos", conB ? `Mismo periodo de ${yA} y de ${yB}, mes a mes. Una variación negativa es un gasto menor.` : "Gasto mes a mes en el periodo.");
+    const y0 = pagina(sig(), "Evolución de los gastos", conB ? `Mismo periodo de ${yA} y de ${yB}, mes a mes${D.gasPyG ? " (2025 según Pérdidas y Ganancias, repartido por meses)" : ""}. Una variación negativa es un gasto menor.` : "Gasto mes a mes en el periodo.");
     const vGas = conB ? jtPct(D.tot.gas, D.tot.gasA) : null;
     const dif = D.tot.gas - D.tot.gasA;
     cifra(xc, y0 + 8, `GASTOS ${yA}`, jtEur0(D.tot.gas), "", null);
@@ -3366,7 +3380,7 @@ async function jtPDF(D, sec, meta) {
   const fraseIng = D.catsIng.length > 1 ? `${D.catsIng[0].k} y ${D.catsIng[1].k.toLowerCase()} suman el ${D.tot.ing > 0 ? (((D.catsIng[0].a + D.catsIng[1].a) / D.tot.ing) * 100).toFixed(0) : 0} % de los ingresos.` : "De dónde vienen los ingresos del periodo.";
   const fraseGas = D.catsGas.length > 1 ? `${D.catsGas[0].k} y ${D.catsGas[1].k.toLowerCase()} suponen el ${D.tot.gas > 0 ? (((D.catsGas[0].a + D.catsGas[1].a) / D.tot.gas) * 100).toFixed(0) : 0} % del gasto.` : "En qué se gasta el dinero del club.";
   if (sec.ingresos) paginaCats("Ingresos", fraseIng, D.catsIng, D.tot.ing, D.hayAnt, false);
-  if (sec.gastos) paginaCats("Gastos", fraseGas, D.catsGas, D.tot.gas, D.hayAntGas, true);
+  if (sec.gastos) paginaCats("Gastos", fraseGas, D.catsGas, D.tot.gas, D.hayAntGas && !D.gasPyG, true);
 
   // ---------- Proveedores ----------
   if (sec.proveedores && D.proveedores.length) {
