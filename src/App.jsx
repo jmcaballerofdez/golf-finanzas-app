@@ -2743,7 +2743,7 @@ function jtSegmentos(dI, hI, modo) {
 const jtEsExtraBombeo = (...txt) => /bombeo|cuota extra/.test(vgNorm(txt.join(" ")));
 // Familias del TPV que no entran en el informe de la Junta: restauración y material usado.
 const jtEsAjena = (...txt) => /restauraci|material usado/.test(vgNorm(txt.join(" ")));
-const jtEsPropia = (...txt) => /pro ?shop|clases? pro|academia pro|plan profesional|avanzado a/.test(vgNorm(txt.join(" ")));
+const jtEsPropia = (...txt) => /pro ?shop|shopgolf|clases? pro|academia pro|plan profesional|avanzado a/.test(vgNorm(txt.join(" ")));
 async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
   const ids = new Set();
   const dI = jtIso(desde), hI = jtIso(hasta);
@@ -2797,7 +2797,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   transacciones.forEach((t) => {
     const d = jtIso(aFecha(t.date));
     if (!d) return;
-    if (jtEsPropia(t.category, t.subcategory, t.negocio)) return;
+    if (jtEsPropia(t.category, t.subcategory, t.negocio, t.proveedor)) return;
     if (t.type === "income" && (jtEsExtraBombeo(t.category, t.subcategory, t.description) || jtEsAjena(t.category, t.subcategory))) return;
     const esIng = t.type === "income";
     if (esIng && normTx(t.category).trim() === "ventas campo" && cob[d.slice(0, 7)] && d <= cob[d.slice(0, 7)]) return; // ya está en el TPV
@@ -5100,7 +5100,7 @@ const PYG_NOMINAS_2026 = [
   { m: 1, bruto: 13491.74, ss: 2482.23, n: 6 }, { m: 2, bruto: 11421.77, ss: 2908.24, n: 6 }, { m: 3, bruto: 11494.50, ss: 3002.06, n: 6 },
   { m: 4, bruto: 11488.86, ss: 3061.36, n: 6 }, { m: 5, bruto: 12917.22, ss: 3915.71, n: 7 }, { m: 6, bruto: 12322.07, ss: 3731.56, n: 7 },
   { m: 7, bruto: 12608.09, ss: 3832.64, n: 7 }, { m: 8, bruto: 12584.09, ss: 3629.41, n: 7 }, { m: 9, bruto: 12308.57, ss: 3731.73, n: 7 },
-  { m: 10, bruto: 11093.46, ss: 3322.82, n: 6 },
+  { m: 10, bruto: 11093.46, ss: 3322.82, n: 6 }, { m: 11, bruto: 10790.57, ss: 3556.82, n: 6 },
 ];
 
 // 2026 en curso: gastos de proveedores (facturas importadas) por cuenta contable + nóminas mensuales. No incluye seguros, renting ni ingresos.
