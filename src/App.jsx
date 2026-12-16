@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { MiJornadaVista } from "./miJornada.jsx";
 import { db, auth, storage, leerTicketIA, actualizarVentasAhora } from "./firebase";
 import { pdfVentas } from "./pdfVentas";
 import FacturasView from "./Facturas";
@@ -321,7 +322,7 @@ const GOLFB_APPS = [
 
 function Sidebar({ active, setActive, onLogout, userEmail, esSuper }) {
   const items = [
-    ...(esSuper ? [{ id: "mi_agenda", label: "Mi agenda", icon: Calendar }, { id: "mi_tareas", label: "Mis tareas", icon: ClipboardCheck }, { id: "diario", label: "Diario", icon: BookOpen }, { id: "bonus", label: "Bonus", icon: Award }, { id: "facturas", label: "Facturas", icon: FileCheck }] : []),
+    ...(esSuper ? [{ id: "mi_agenda", label: "Mi agenda", icon: Calendar }, { id: "mi_tareas", label: "Mis tareas", icon: ClipboardCheck }, { id: "mi_jornada", label: "Mi jornada", icon: Clock }, { id: "diario", label: "Diario", icon: BookOpen }, { id: "bonus", label: "Bonus", icon: Award }, { id: "facturas", label: "Facturas", icon: FileCheck }] : []),
     { id: "resumen", label: "Resumen", icon: LayoutDashboard },
     { id: "transacciones", label: "Transacciones", icon: Receipt },
     { id: "informes", label: "Informes", icon: FileText },
@@ -7599,6 +7600,7 @@ function App() {
       <main style={{ flex: 1, padding: 32 }}>
         {role === "superadmin" && <AvisoTareas db={db} F={MI_AGENDA_F} onIr={() => setActive("mi_tareas")} />}
         {active === "mi_tareas" && role === "superadmin" && <MisTareasVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
+        {active === "mi_jornada" && role === "superadmin" && <div style={{ background: "#F7F8F9", borderRadius: 16, padding: 16 }}><MiJornadaVista db={db} app="Finanzas" /></div>}
         {active === "bonus" && role === "superadmin" && <BonusView tenantId={tenantId} />}
         {active === "facturas" && role === "superadmin" && <FacturasView db={db} tenantId={tenantId} economias={DESTINOS} />}
         {active === "diario" && role === "superadmin" && <DiarioVista db={db} F={MI_AGENDA_F} area="Finanzas" ink={theme.ink} soft={theme.inkSoft} />}
