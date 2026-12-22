@@ -3649,31 +3649,46 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
 
   const { desde, hasta } = useMemo(() => calcularRango(preset, desdeManual, hastaManual), [preset, desdeManual, hastaManual]);
 
-  // JMCF: ventas del TPV del periodo (ventas_jmcf), con el mismo criterio que el Resumen.
-  // Son cobros aparte de los de las apps Proshop y Academia, así que se suman.
-  const [tpv, setTpv] = useState({ clave: "", lineas: [], error: false });
-  const claveTpv = entidad === "jmcf" && tenantId ? `${tenantId}|${jtIso(desde)}|${jtIso(hasta)}` : "";
+  // Ventas del TPV del periodo, con el mismo criterio que el Resumen y cada entidad con las suyas.
+  // JMCF: son cobros aparte de los de las apps Proshop y Academia, así que se suman.
+  // Club: donde el TPV ya tiene ventas no se cuentan las "Ventas Campo" escritas en Transacciones.
+  const [tpv, setTpv] = useState({ clave: "", lineas: [], cubierto: {}, error: false });
+  const entTpv = entidad === "jmcf" ? "jmcf" : "gcr";
+  const claveTpv = tenantId ? `${tenantId}|${jtIso(desde)}|${jtIso(hasta)}|${entTpv}` : "";
   useEffect(() => {
     if (!claveTpv) return undefined;
     let vivo = true;
     const [, d1, d2] = claveTpv.split("|");
-    getDocs(collection(db, `clubes/${tenantId}/${VG_ENTS.jmcf.col}`))
+    getDocs(collection(db, `clubes/${tenantId}/${VG_ENTS[entTpv].col}`))
       .then((snap) => {
-        const lineas = snap.docs.flatMap((m) => m.data().lineas || []).filter((l) => l.d >= d1 && l.d <= d2);
-        if (vivo) setTpv({ clave: claveTpv, lineas, error: false });
+        const todas = snap.docs.flatMap((m) => m.data().lineas || []).filter((l) => entTpv === "jmcf" || !xlEsDeJmcf(l));
+        const cubierto = {}; // último día con ventas del TPV en cada mes
+        todas.forEach((l) => {
+          const ym = l.d.slice(0, 7), f = l.m ? vgFinMes(Number(ym.slice(0, 4)), Number(ym.slice(5, 7))) : l.d;
+          if (!cubierto[ym] || f > cubierto[ym]) cubierto[ym] = f;
+        });
+        if (vivo) setTpv({ clave: claveTpv, lineas: todas.filter((l) => l.d >= d1 && l.d <= d2), cubierto, error: false });
       })
       .catch((e) => {
         console.warn("Ventas del TPV para el informe:", e);
-        if (vivo) setTpv({ clave: claveTpv, lineas: [], error: true });
+        if (vivo) setTpv({ clave: claveTpv, lineas: [], cubierto: {}, error: true });
       });
     return () => { vivo = false; };
-  }, [claveTpv, tenantId]);
+  }, [claveTpv, tenantId, entTpv]);
   const tpvListo = !claveTpv || (tpv.clave === claveTpv && !tpv.error);
   const tpvError = !!claveTpv && tpv.clave === claveTpv && tpv.error;
 
   const datosInforme = useMemo(() => {
     const enRango = (t) => { const f = aFecha(t.date); return f >= desde && f <= hasta; };
-    const transaccionesRango = transacciones.filter(enRango);
+    const yaEnTpv = (t) => {
+      if (entTpv !== "gcr" || !tpvListo || t.type !== "income" || normTx(t.category) !== "ventas campo") return false;
+      const d = jtIso(aFecha(t.date)), hastaDia = tpv.cubierto[d.slice(0, 7)];
+      return !!hastaDia && d <= hastaDia;
+    };
+    const todasRango = transacciones.filter(enRango);
+    const transaccionesRango = todasRango.filter((t) => !yaEnTpv(t));
+    const repetidas = todasRango.filter(yaEnTpv);
+    const totalRepetido = vgR2(repetidas.reduce((s, t) => s + Number(t.amount || 0), 0));
     const ingresosManual = transaccionesRango.filter((t) => t.type === "income");
     const gastosManual = transaccionesRango.filter((t) => t.type === "expense");
     const ventasProshopRango = ventasProshop.filter((v) => { const f = aFecha(v.creadoEn); return f >= desde && f <= hasta; });
@@ -3684,11 +3699,11 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
     const porFamilia = {};
     if (claveTpv && tpvListo) tpv.lineas.forEach((l) => {
       const suNegocio = /academia/i.test(String(l.f || "")) ? "academia" : "proshop";
-      if (negocio && negocio !== "todo" && negocio !== suNegocio) return;
-      const c = `TPV · ${xlTitulo(l.f)}`;
+      if (entTpv === "jmcf" && negocio && negocio !== "todo" && negocio !== suNegocio) return;
+      const c = `${entTpv === "jmcf" ? "TPV" : "Ventas"} · ${xlTitulo(l.f)}`;
       porFamilia[c] = (porFamilia[c] || 0) + Number(l.t || 0);
     });
-    const lineasTpv = Object.entries(porFamilia).map(([category, total]) => ({ category, total: vgR2(total) }));
+    const lineasTpv = Object.entries(porFamilia).map(([category, total]) => ({ category, total: vgR2(total) })).filter((l) => l.total !== 0);
     const totalTpv = vgR2(lineasTpv.reduce((s, l) => s + l.total, 0));
     desgloseIngresos.push(...lineasTpv);
     desgloseIngresos.sort((a, b) => b.total - a.total);
@@ -3697,8 +3712,8 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
     const totalIngresos = ingresosManual.reduce((s, t) => s + Number(t.amount), 0) + totalProshopAuto + totalTpv;
     const totalGastos = gastosManual.reduce((s, t) => s + Number(t.amount), 0);
 
-    return { transaccionesRango, ingresosManual, gastosManual, totalProshopAuto, totalTpv, desgloseIngresos, desgloseGastos, totalIngresos, totalGastos, balance: totalIngresos - totalGastos };
-  }, [transacciones, ventasProshop, desde, hasta, tpv, tpvListo, claveTpv, negocio]);
+    return { transaccionesRango, ingresosManual, gastosManual, totalProshopAuto, totalTpv, repetidas, totalRepetido, desgloseIngresos, desgloseGastos, totalIngresos, totalGastos, balance: totalIngresos - totalGastos };
+  }, [transacciones, ventasProshop, desde, hasta, tpv, tpvListo, claveTpv, entTpv, negocio]);
 
   const generar = async (formato) => {
     if (!tpvListo) return; // sin el TPV el informe saldría incompleto
@@ -3888,7 +3903,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
               ? "No se han podido leer las ventas del TPV. Recarga la página antes de descargar el informe: saldría incompleto."
               : !tpvListo
               ? "Cargando las ventas del TPV…"
-              : <>Los ingresos incluyen <b>{fmtEUR(datosInforme.totalTpv)}</b> del TPV.</>}
+              : <>Los ingresos incluyen <b>{fmtEUR(datosInforme.totalTpv)}</b> del TPV.{datosInforme.repetidas.length > 0 && <> No se {datosInforme.repetidas.length === 1 ? "cuenta un ingreso" : `cuentan ${datosInforme.repetidas.length} ingresos`} de Ventas Campo ({fmtEUR(datosInforme.totalRepetido)}) {datosInforme.repetidas.length === 1 ? "apuntado" : "apuntados"} a mano, porque el TPV ya {datosInforme.repetidas.length === 1 ? "lo" : "los"} incluye.</>}</>}
           </div>
         )}
       </Card>
