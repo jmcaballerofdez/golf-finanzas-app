@@ -17,6 +17,7 @@ import {
   serverTimestamp,
   query,
   orderBy,
+  runTransaction,
 } from "firebase/firestore";
 import { onAuthStateChanged, signOut, signInWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
@@ -6609,6 +6610,108 @@ function BonusVentas({ flat, ent }) {
   );
 }
 
+// Líneas de JMCF que quedaron guardadas en un mes del club: cuáles están también en ventas_jmcf (mismo día,
+// producto, cantidad e importe). Solo esas se pueden borrar del club; si algo no cuadra, se queda.
+function vgSepararMes(delClub, deJmcf) {
+  const clave = (l) => JSON.stringify([l.d, vgNorm(l.f).trim(), vgNorm(l.s).trim(), vgNorm(l.p).replace(/\s+/g, " ").trim()]);
+  const sumar = (ls) => {
+    const r = new Map();
+    ls.forEach((l) => { const x = r.get(clave(l)) || { c: 0, t: 0 }; x.c += Number(l.c) || 0; x.t += Number(l.t) || 0; r.set(clave(l), x); });
+    return r;
+  };
+  const ajenas = (delClub || []).filter(xlEsDeJmcf);
+  const a = sumar(ajenas), b = sumar(deJmcf || []);
+  const esta = (l) => { const x = a.get(clave(l)), y = b.get(clave(l)); return !!y && Math.abs(x.c - y.c) < 0.005 && Math.abs(x.t - y.t) < 0.005; };
+  return { copiadas: ajenas.filter(esta), sinCopia: ajenas.filter((l) => !esta(l)), quedan: (delClub || []).filter((l) => !xlEsDeJmcf(l) || !esta(l)) };
+}
+
+// Borra de las ventas del club las líneas de JMCF ya copiadas en su sitio. Solo aparece si queda alguna.
+function LimpiarClub({ tenantId, meses, alTerminar }) {
+  const [rev, setRev] = useState(null);
+  const [copia, setCopia] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState("");
+  const hay = (meses || []).some((m) => (m.lineas || []).some(xlEsDeJmcf));
+  if (!hay && !msg) return null;
+  const col = (c) => `clubes/${tenantId}/${c}`;
+  const suma = (ls) => vgR2(ls.reduce((s, l) => s + l.t, 0));
+
+  const comprobar = async () => {
+    setOcupado(true); setMsg(""); setCopia(false); setRev(null);
+    try {
+      const [g, j] = await Promise.all([getDocs(collection(db, col("ventas_gcr"))), getDocs(collection(db, col("ventas_jmcf")))]);
+      const dj = Object.fromEntries(j.docs.map((d) => [d.id, d.data().lineas || []]));
+      const r = g.docs.map((d) => ({ id: d.id, original: d.data(), ...vgSepararMes(d.data().lineas, dj[d.id]) })).filter((m) => m.copiadas.length + m.sinCopia.length > 0);
+      setRev({ meses: r, copiadas: r.flatMap((m) => m.copiadas), sinCopia: r.flatMap((m) => m.sinCopia) });
+    } catch (e) { setMsg("No se pudo comprobar: " + e.message); }
+    setOcupado(false);
+  };
+
+  const descargar = () => {
+    const datos = rev.meses.map(({ id, original }) => ({ id, anio: original.anio, mes: original.mes, lineas: original.lineas }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(datos)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = "copia_ventas_club_antes_de_borrar.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setCopia(true);
+  };
+
+  const borrar = async () => {
+    if (!window.confirm(`¿Borrar de las ventas del club ${rev.copiadas.length} líneas tuyas (${fmtEUR(suma(rev.copiadas))})? Siguen guardadas en JMCF.`)) return;
+    setOcupado(true);
+    let n = 0;
+    try {
+      for (const { id, copiadas } of rev.meses) {
+        if (!copiadas.length) continue;
+        const refG = doc(db, col("ventas_gcr"), id), refJ = doc(db, col("ventas_jmcf"), id);
+        // Se vuelve a leer y a comprobar en el momento de escribir, por si la lectura automática ha cambiado el mes.
+        n += await runTransaction(db, async (tx) => {
+          const [g, j] = [await tx.get(refG), await tx.get(refJ)];
+          if (!g.exists() || !j.exists()) return 0;
+          const x = vgSepararMes(g.data().lineas, j.data().lineas);
+          if (!x.copiadas.length) return 0;
+          const { id: _id, ...nuevo } = vgDocMes(id, x.quedan);
+          tx.set(refG, { ...g.data(), ...nuevo });
+          return x.copiadas.length;
+        });
+      }
+      setMsg(`Hecho: ${n} líneas borradas de las ventas del club. Siguen en JMCF.`);
+    } catch (e) { setMsg(`Se detuvo después de borrar ${n} líneas: ${e.message}. Puedes volver a comprobar y seguir.`); }
+    setRev(null);
+    setOcupado(false);
+    await alTerminar();
+  };
+
+  const bt = (activo, color) => ({ padding: "8px 14px", borderRadius: 8, border: "none", fontWeight: 600, fontSize: 13, background: activo ? color : theme.border, color: activo ? "#fff" : theme.inkSoft, cursor: activo ? "pointer" : "default" });
+  return (
+    <Card style={{ marginBottom: 20 }}>
+      <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 6 }}>Separar del todo: líneas de JMCF guardadas en el club</div>
+      {msg && <div style={{ color: theme.ink, fontSize: 14, marginBottom: 10 }}>{msg}</div>}
+      {hay && (
+        <>
+          <div style={{ color: theme.inkSoft, fontSize: 13, marginBottom: 12, lineHeight: 1.5 }}>
+            Quedaron guardadas de cuando todo venía en el mismo Excel. No se ven ni cuentan. Comprobar no borra nada.
+          </div>
+          <button onClick={comprobar} disabled={ocupado} style={bt(!ocupado, theme.success)}>{ocupado ? "Un momento…" : "1. Comprobar"}</button>
+        </>
+      )}
+      {rev && (
+        <div style={{ marginTop: 14, fontSize: 14, color: theme.ink, lineHeight: 1.7 }}>
+          <div>Están también en JMCF y se borrarían del club: <b>{rev.copiadas.length}</b> líneas · <b>{fmtEUR(suma(rev.copiadas))}</b></div>
+          <div>No están igual en JMCF y <b>no se tocan</b>: <b>{rev.sinCopia.length}</b> líneas · <b>{fmtEUR(suma(rev.sinCopia))}</b></div>
+          {rev.sinCopia.slice(0, 20).map((l, i) => <div key={i} style={{ fontSize: 12, color: theme.inkSoft }}>{vgFmtDia(l.d)} · {l.p} · {fmtEUR(l.t)}</div>)}
+          {rev.copiadas.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+              <button onClick={descargar} disabled={ocupado} style={bt(!ocupado, theme.success)}>2. Descargar copia</button>
+              <button onClick={borrar} disabled={!copia || ocupado} style={bt(copia && !ocupado, theme.danger)}>3. Borrar del club</button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function VentasGCRView({ tenantId, esSuper = false }) {
   const [datosE, setDatosE] = useState({ gcr: null, jmcf: null }); // meses de cada entidad; null = aún sin cargar
   const [ent, setEnt] = useState("gcr"); // gcr | jmcf (nunca juntas)
@@ -7335,6 +7438,8 @@ function VentasGCRView({ tenantId, esSuper = false }) {
               </>
             )}
           </Card>
+
+          {ent === "gcr" && esSuper && <LimpiarClub tenantId={tenantId} meses={datosE.gcr} alTerminar={cargar} />}
 
           <Card>
             <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 6 }}>
