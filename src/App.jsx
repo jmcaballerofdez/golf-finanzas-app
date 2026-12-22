@@ -660,7 +660,7 @@ function ModalCategorias({ categorias, onClose, onGuardar }) {
 
 // Ventas del Excel (colección ventas_gcr / ventas_jmcf) para el Resumen: se leen solo los meses que hacen falta.
 // PRO SHOP y clases Pro son de JMCF. En ventas_gcr quedan líneas antiguas de cuando venían en el mismo Excel: no se borran, pero no cuentan como ventas del club.
-const xlEsDeJmcf = (l) => /^pro ?shop/.test(vgNorm(l.f).trim()) || /^clases pro/.test(vgNorm(l.s).trim());
+const xlEsDeJmcf = (l) => /^pro ?shop/.test(vgNorm(l.f).trim()) || /^clases pro/.test(vgNorm(l.s).trim()) || /^(academia|clases?) pro/.test(vgNorm(l.f).trim());
 const xlTitulo = (s) => String(s || "Sin familia").toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 
 function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ventasProshop: ventasProshopProp, categorias, onGuardarCategorias, tenantId, ventasEnt, negocio }) {
@@ -5564,7 +5564,7 @@ function PygView({ entidad, transacciones }) {
 const VG_DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 const VG_MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
 const VG_MODOS_TIEMPO = ["dia", "semana", "mes", "anio", "diasemana", "mesanio"];
-// Dos entidades, cada una en su propia colección (solo superadmin). "Ambas" es solo una vista combinada.
+// Dos entidades, cada una en su propia colección (solo superadmin). Nunca se mezclan: no hay ninguna vista que las junte.
 const VG_ENTS = {
   gcr: { col: "ventas_gcr", clave: "GCR", nombre: "Golf Ciudad Real" },
   jmcf: { col: "ventas_jmcf", clave: "JMCF", nombre: "JMCF · Pro Shop y Academia" },
@@ -5857,8 +5857,8 @@ function PanelVentas({ flat, entidad }) {
     const hoy = new Date();
     const ymHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
     // Solo meses completos: el mes en curso se deja fuera para no falsear las tendencias.
-    // Familias que no se muestran en este panel: Restauración, Pro Shop y clases Pro (Academia Pro).
-    const excluida = (l) => /restauraci|pro ?shop|clases? pro|academia pro/.test(vgNorm(l.f));
+    // Restauración no se muestra en este panel. Lo de la otra entidad ya viene quitado en `flat`.
+    const excluida = (l) => /restauraci/.test(vgNorm(l.f));
     const lineas = flat.filter((l) => l.d.slice(0, 7) < ymHoy && !excluida(l));
     if (!lineas.length) return null;
     const porMes = {};
@@ -6611,7 +6611,7 @@ function BonusVentas({ flat, ent }) {
 
 function VentasGCRView({ tenantId, esSuper = false }) {
   const [datosE, setDatosE] = useState({ gcr: null, jmcf: null }); // meses de cada entidad; null = aún sin cargar
-  const [ent, setEnt] = useState("gcr"); // gcr | jmcf | ambas
+  const [ent, setEnt] = useState("gcr"); // gcr | jmcf (nunca juntas)
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState("");
   const [paquete, setPaquete] = useState(null); // { nombre, plan, ignoradas, errores, descuadres }
@@ -6636,8 +6636,8 @@ function VentasGCRView({ tenantId, esSuper = false }) {
   const [desdeB, setDesdeB] = useState("");
   const [hastaB, setHastaB] = useState("");
 
-  const base = `clubes/${tenantId}/${VG_ENTS[ent === "ambas" ? "gcr" : ent].col}`;
-  const mesesSel = ent === "ambas" ? null : datosE[ent]; // lo que se ve y se importa en la pestaña Datos
+  const base = `clubes/${tenantId}/${VG_ENTS[ent].col}`;
+  const mesesSel = datosE[ent]; // lo que se ve y se importa en la pestaña Datos
 
   const cargar = async () => {
     setCargando(true);
@@ -6664,6 +6664,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
 
   const cambiarEnt = (e) => {
     setEnt(e);
+    if (e !== "gcr" && tab === "bonus") setTab("panel"); // el Bonus es del club
     setFFam("");
     setFSub("");
     setPaquete(null);
@@ -6693,14 +6694,17 @@ function VentasGCRView({ tenantId, esSuper = false }) {
     setResultado("");
     setPaquete(null);
     if (!file) return;
-    if (ent === "ambas") { setError("Para importar elige antes Golf Ciudad Real o JMCF."); return; }
     setLeyendo(true);
     try {
       const { filas, ignoradas, errores, descuadres } = await vgParsearTPV(file);
       if (filas.length === 0) throw new Error("no se ha encontrado ninguna venta con fecha válida");
       // Seguridad: el nombre del archivo (Ventas_GCR_… / Ventas_JMCF_…) debe corresponder a la entidad elegida.
       const deArchivo = /jmcf/i.test(file.name) ? "jmcf" : /gcr/i.test(file.name) ? "gcr" : null;
-      const bloqueo = deArchivo && deArchivo !== ent
+      // Y las ventas de dentro también: un archivo con ventas de la otra entidad no se puede guardar.
+      const ajenas = filas.filter((l) => xlEsDeJmcf(l) !== (ent === "jmcf"));
+      const bloqueo = ajenas.length > 0
+        ? `El archivo trae ${ajenas.length} líneas que no son de ${VG_ENTS[ent].nombre} (${[...new Set(ajenas.map((l) => l.f))].slice(0, 4).join(", ")}). No se guarda para no mezclar los datos del club con los tuyos.`
+        : deArchivo && deArchivo !== ent
         ? `El nombre del archivo parece de ${VG_ENTS[deArchivo].clave}, pero estás importando en ${VG_ENTS[ent].clave}. Cambia de entidad arriba o renómbralo si es un error.`
         : "";
       setPaquete({ nombre: file.name, plan: vgPlanImport(filas, mesesSel), ignoradas, errores, descuadres, bloqueo });
@@ -6711,7 +6715,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
   };
 
   const importar = async () => {
-    if (!paquete || paquete.plan.docs.length === 0 || paquete.errores.length > 0 || paquete.bloqueo || ent === "ambas") return;
+    if (!paquete || paquete.plan.docs.length === 0 || paquete.errores.length > 0 || paquete.bloqueo) return;
     setError("");
     setResultado("");
     const docs = paquete.plan.docs;
@@ -6734,12 +6738,16 @@ function VentasGCRView({ tenantId, esSuper = false }) {
     setProgreso(null);
   };
 
+  // Lo que se enseña de la entidad elegida: solo sus propias ventas.
+  const mesesVista = useMemo(() => mesesSel && mesesSel
+    .map((m) => ({ id: m.id, anio: m.anio, lineas: (m.lineas || []).filter((l) => xlEsDeJmcf(l) === (ent === "jmcf")) }))
+    .map((m) => ({ ...m, nLineas: m.lineas.length, total: vgR2(m.lineas.reduce((x, l) => x + l.t, 0)) })), [mesesSel, ent]);
   const sumaLineas = (arr) => arr.reduce((s, d) => s + (d.nLineas || (d.lineas || []).length), 0);
   const sumaTotal = (arr) => arr.reduce((s, d) => s + Number(d.total || 0), 0);
 
   const porAnio = useMemo(() => {
     const r = {};
-    (mesesSel || []).forEach((d) => {
+    (mesesVista || []).forEach((d) => {
       const a = d.anio || Number(d.id.slice(0, 4));
       r[a] = r[a] || { meses: 0, lineas: 0, total: 0 };
       r[a].meses += 1;
@@ -6747,22 +6755,14 @@ function VentasGCRView({ tenantId, esSuper = false }) {
       r[a].total += Number(d.total || 0);
     });
     return Object.entries(r).sort((a, b) => a[0] - b[0]);
-  }, [mesesSel]);
+  }, [mesesVista]);
 
   // ------------------------------ Datos base del informe ------------------------------
-  // En la vista "Ambas" las familias de JMCF llevan el sufijo (JMCF) para no mezclarlas con las del club
-  // (las dos tienen una familia ACADEMIA distinta).
   const flat = useMemo(() => {
     const out = [];
-    const sumar = (arr, sufijo) =>
-      (arr || []).forEach((m) =>
-        (m.lineas || []).forEach((l) => out.push(sufijo ? { ...l, f: `${l.f} (${sufijo})`, ym: m.id } : { ...l, ym: m.id }))
-      );
-    if (ent === "gcr" || ent === "ambas") sumar((datosE.gcr || []).map((m) => ({ ...m, lineas: (m.lineas || []).filter((l) => !xlEsDeJmcf(l)) })), "");
-    if (ent === "jmcf") sumar(datosE.jmcf, "");
-    if (ent === "ambas") sumar(datosE.jmcf, "JMCF");
+    (mesesVista || []).forEach((m) => m.lineas.forEach((l) => out.push({ ...l, ym: m.id })));
     return out;
-  }, [datosE, ent]);
+  }, [mesesVista]);
   const [minF, maxF] = useMemo(() => {
     if (!flat.length) return ["", ""];
     let mn = flat[0].d, mx = flat[0].d;
@@ -6887,14 +6887,12 @@ function VentasGCRView({ tenantId, esSuper = false }) {
         Histórico de ventas del TPV, un documento por mes. Solo lo ves tú (superadmin).
       </p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
-        {[["gcr", "Golf Ciudad Real"], ["jmcf", "JMCF · Pro Shop y Academia"], ["ambas", "Ambas"]].map(([id, nombre]) => (
+        {[["gcr", "Golf Ciudad Real"], ["jmcf", "JMCF · Pro Shop y Academia"]].map(([id, nombre]) => (
           <button key={id} onClick={() => cambiarEnt(id)} style={chip(ent === id)}>{nombre}</button>
         ))}
-        {ent !== "ambas" && (
-          <button onClick={actualizarAhora} disabled={actualizando || cargando} style={{ ...boton(!actualizando && !cargando), marginLeft: "auto", padding: "6px 14px", fontSize: 13 }}>
-            {actualizando ? "Actualizando…" : "↻ Actualizar ahora"}
-          </button>
-        )}
+        <button onClick={actualizarAhora} disabled={actualizando || cargando} style={{ ...boton(!actualizando && !cargando), marginLeft: "auto", padding: "6px 14px", fontSize: 13 }}>
+          {actualizando ? "Actualizando…" : "↻ Actualizar ahora"}
+        </button>
       </div>
 
       {error && (
@@ -6910,7 +6908,6 @@ function VentasGCRView({ tenantId, esSuper = false }) {
           <div style={{ background: theme.accentSoft, color: theme.ink, padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 16 }}>
             {ent === "gcr" && 'Golf Ciudad Real: Restauración no aparece desde 2024. Los importes llevan IVA incluido en "Total". Pro Shop y Academia Pro están en JMCF.'}
             {ent === "jmcf" && 'JMCF (actividad propia): Pro Shop y clases de Academia. Los importes llevan IVA incluido en "Total"; las líneas de «Recarga bono Proshop» pueden salir en negativo.'}
-            {ent === "ambas" && 'Vista combinada de las dos entidades. Las familias de JMCF llevan el sufijo (JMCF), para distinguir su Academia de la del club.'}
           </div>
 
           {/* ---------------- Filtros comunes a todas las pestañas ---------------- */}
@@ -6961,7 +6958,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
       <div style={{ display: "flex", flexWrap: "wrap", borderBottom: `1px solid ${theme.border}`, marginBottom: 16 }}>
         {[
           ["panel", "Panel"], ["bonus", "Bonus"], ["resumen", "Resumen"], ["comparativa", "Comparativa"], ["productos", "Productos"], ["detalle", "Detalle"], ["datos", "Datos"],
-        ].filter(([id]) => id !== "bonus" || esSuper).map(([id, nombre]) => (
+        ].filter(([id]) => id !== "bonus" || (esSuper && ent === "gcr")).map(([id, nombre]) => (
           <button key={id} onClick={() => setTab(id)} style={tabBtn(tab === id)}>{nombre}</button>
         ))}
       </div>
@@ -6969,14 +6966,14 @@ function VentasGCRView({ tenantId, esSuper = false }) {
       {!hayDatos && !cargando && tab !== "datos" && (
         <Card>
           <div style={{ color: theme.inkSoft, fontSize: 14 }}>
-            No hay ventas cargadas {ent === "ambas" ? "todavía" : `de ${VG_ENTS[ent].nombre}`}. Ve a la pestaña <b>Datos</b> para importarlas.
+            No hay ventas cargadas de {VG_ENTS[ent].nombre}. Ve a la pestaña <b>Datos</b> para importarlas.
           </div>
         </Card>
       )}
 
       {/* ---------------- PANEL ---------------- */}
-      {hayDatos && tab === "panel" && <PanelVentas flat={flat} entidad={ent === "ambas" ? "Golf Ciudad Real + JMCF" : VG_ENTS[ent].nombre} />}
-      {hayDatos && tab === "bonus" && esSuper && <BonusVentas flat={flat} ent={ent} />}
+      {hayDatos && tab === "panel" && <PanelVentas flat={flat} entidad={VG_ENTS[ent].nombre} />}
+      {hayDatos && tab === "bonus" && esSuper && ent === "gcr" && <BonusVentas flat={flat} ent={ent} />}
 
       {/* ---------------- RESUMEN ---------------- */}
       {hayDatos && tab === "resumen" && (
@@ -7309,21 +7306,16 @@ function VentasGCRView({ tenantId, esSuper = false }) {
         <>
           <Card style={{ marginBottom: 20 }}>
             <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 12 }}>
-              Lo que hay guardado ahora{ent !== "ambas" ? ` · ${VG_ENTS[ent].nombre}` : ""}
+              Lo que hay guardado ahora · {VG_ENTS[ent].nombre}
             </div>
-            {ent === "ambas" && (
-              <div style={{ color: theme.inkSoft, fontSize: 14 }}>
-                Para ver lo guardado o importar ventas, elige arriba <b>Golf Ciudad Real</b> o <b>JMCF</b>. "Ambas" es solo para consultar informes.
-              </div>
-            )}
             {cargando && <div style={{ color: theme.inkSoft }}>Leyendo…</div>}
-            {!cargando && mesesSel && mesesSel.length === 0 && (
+            {!cargando && mesesVista && mesesVista.length === 0 && (
               <div style={{ color: theme.inkSoft }}>Todavía no hay ventas importadas.</div>
             )}
-            {!cargando && mesesSel && mesesSel.length > 0 && (
+            {!cargando && mesesVista && mesesVista.length > 0 && (
               <>
                 <div style={{ color: theme.ink, marginBottom: 12, fontSize: 14 }}>
-                  <b>{mesesSel.length}</b> meses · <b>{sumaLineas(mesesSel).toLocaleString("es-ES")}</b> líneas · <b>{fmtEUR(sumaTotal(mesesSel))}</b>
+                  <b>{mesesVista.length}</b> meses · <b>{sumaLineas(mesesVista).toLocaleString("es-ES")}</b> líneas · <b>{fmtEUR(sumaTotal(mesesVista))}</b>
                 </div>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
@@ -7346,7 +7338,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
 
           <Card>
             <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 6 }}>
-              Añadir o actualizar ventas del TPV{ent !== "ambas" ? ` · ${VG_ENTS[ent].nombre}` : ""}
+              Añadir o actualizar ventas del TPV · {VG_ENTS[ent].nombre}
             </div>
             <div style={{ color: theme.inkSoft, fontSize: 13, marginBottom: 14, lineHeight: 1.5 }}>
               Elige el Excel que exporta el TPV (<b>Ventas agrupadas por Familia, Subfamilias y Productos por días</b>). Puede traer solo unos días o meses nuevos.
@@ -7354,7 +7346,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
               Se sustituye únicamente lo que está entre la primera y la última fecha del archivo; el resto del histórico no se toca, y si repites el mismo archivo no se duplica nada.
               Antes de guardar te enseño qué cambia.
             </div>
-            <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => { leerArchivo(e.target.files?.[0]); e.target.value = ""; }} disabled={!!progreso || leyendo || ent === "ambas"} />
+            <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => { leerArchivo(e.target.files?.[0]); e.target.value = ""; }} disabled={!!progreso || leyendo} />
             {leyendo && <div style={{ marginTop: 12, color: theme.inkSoft, fontSize: 14 }}>Leyendo el archivo…</div>}
 
             {paquete && (
