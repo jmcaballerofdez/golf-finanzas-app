@@ -676,7 +676,7 @@ function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ve
 
   // --- Ventas del Excel: se cargan los meses del periodo (y los 12 anteriores, para "vs. año anterior") ---
   const xlCache = useRef({});
-  const [xl, setXl] = useState({ lineas: [], maxPorMes: {}, maxNeg: {} });
+  const [xl, setXl] = useState({ lineas: [], maxPorMes: {} });
   const [xlCargando, setXlCargando] = useState(false);
   useEffect(() => {
     let vivo = true;
@@ -694,7 +694,6 @@ function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ve
       }
       const lineas = [];
       const maxPorMes = {};
-      const maxNeg = { proshop: {}, academia: {} }; // última fecha cubierta por el Excel de cada negocio (Pro Shop y Academia van por separado)
       for (const id of ids) {
         const clave = `${col}/${id}`;
         if (!(clave in xlCache.current)) {
@@ -712,37 +711,28 @@ function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ve
           // Una línea mensual (m:1) cubre el mes entero; una diaria, hasta su día.
           const cubre = (l) => (l.m ? vgFinMes(Number(id.slice(0, 4)), Number(id.slice(5, 7))) : l.d);
           maxPorMes[id] = ls.reduce((mx, l) => (cubre(l) > mx ? cubre(l) : mx), "");
-          ls.forEach((l) => {
-            const n = /academia/i.test(String(l.f || "")) ? "academia" : "proshop";
-            if (!maxNeg[n][id] || cubre(l) > maxNeg[n][id]) maxNeg[n][id] = cubre(l);
-          });
         }
       }
-      if (vivo) { setXl({ lineas, maxPorMes, maxNeg }); setXlCargando(false); }
+      if (vivo) { setXl({ lineas, maxPorMes }); setXlCargando(false); }
     })();
     return () => { vivo = false; };
   }, [tenantId, ventasEnt, desde, hasta]);
 
-  // Para no contar dos veces: donde el Excel tiene ventas (hasta su última fecha de ese mes),
-  // no se cuentan las ventas "Ventas Campo" de Transacciones (club) ni Academia/Proshop automáticos (JMCF).
-  const cubiertoPorExcel = (fecha, neg) => {
+  // Para no contar dos veces en el club: donde el TPV tiene ventas (hasta su última fecha de ese mes),
+  // no se cuentan las ventas "Ventas Campo" escritas en Transacciones.
+  // En JMCF se suma todo: lo de las apps Proshop y Academia son cobros aparte, que no pasan por el TPV.
+  const cubiertoPorTPV = (fecha) => {
     const f = aFecha(fecha);
     if (!f || isNaN(f)) return false;
     const d = `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, "0")}-${String(f.getDate()).padStart(2, "0")}`;
-    // En JMCF cada negocio se compara con las ventas de SU familia; si el Excel no trae Academia ese mes, los cobros de Academia no se descartan.
-    const mx = ventasEnt === "jmcf" && neg ? xl.maxNeg?.[neg]?.[d.slice(0, 7)] : xl.maxPorMes[d.slice(0, 7)];
+    const mx = xl.maxPorMes[d.slice(0, 7)];
     return !!mx && d <= mx;
   };
   const transacciones = useMemo(
-    () => transaccionesProp.filter((t) => {
-      const esVentaDuplicable = ventasEnt === "jmcf"
-        ? (t.type === "income" && (String(t.id).startsWith("academia-") || t.origen === "academia"))
-        : (t.type === "income" && normTx(t.category) === "ventas campo");
-      return !(esVentaDuplicable && cubiertoPorExcel(t.date, "academia"));
-    }),
+    () => (ventasEnt === "jmcf" ? transaccionesProp : transaccionesProp.filter((t) => !(t.type === "income" && normTx(t.category) === "ventas campo" && cubiertoPorTPV(t.date)))),
     [transaccionesProp, xl, ventasEnt]
   );
-  const ventasProshop = useMemo(() => ventasProshopProp.filter((v) => !cubiertoPorExcel(v.creadoEn, "proshop")), [ventasProshopProp, xl]);
+  const ventasProshop = ventasProshopProp;
 
   const enRango = (t) => { const f = aFecha(t.date); return f >= desde && f <= hasta; };
   const delRango = transacciones.filter(enRango);
@@ -777,9 +767,9 @@ function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ve
     }
     const porFamilia = {};
     ventasXlRango.forEach((l) => { porFamilia[l.category] = (porFamilia[l.category] || 0) + l.total; });
-    Object.entries(porFamilia).forEach(([category, total]) => base.push({ category: `Ventas · ${category}`, total: Math.round(total * 100) / 100, automatico: true }));
+    Object.entries(porFamilia).forEach(([category, total]) => base.push({ category: `${ventasEnt === "jmcf" ? "TPV" : "Ventas"} · ${category}`, total: Math.round(total * 100) / 100, automatico: true }));
     return base.sort((a, b) => b.total - a.total);
-  }, [ingresosManual, totalProshopAuto, ventasXlRango]);
+  }, [ingresosManual, totalProshopAuto, ventasXlRango, ventasEnt]);
 
   const desgloseGastos = useMemo(() => agruparPorCategoria(gastosManual).sort((a, b) => b.total - a.total), [gastosManual]);
 
