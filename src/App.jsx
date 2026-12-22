@@ -2474,7 +2474,7 @@ function agruparPorCategoriaGenerico(items) {
   return Object.entries(mapa).map(([category, total]) => ({ category, total })).sort((a, b) => b.total - a.total);
 }
 
-async function exportarInformeExcel({ desde, hasta, ingresosManual, gastosManual, totalProshopAuto, desgloseIngresos, desgloseGastos, transaccionesRango, totalIngresos, totalGastos, balance }) {
+async function exportarInformeExcel({ titular, desde, hasta, ingresosManual, gastosManual, totalProshopAuto, desgloseIngresos, desgloseGastos, transaccionesRango, totalIngresos, totalGastos, balance }) {
   const ExcelJS = await import("exceljs");
   const wb = new ExcelJS.Workbook();
   wb.creator = "Golf B · Finanzas";
@@ -2487,7 +2487,7 @@ async function exportarInformeExcel({ desde, hasta, ingresosManual, gastosManual
   // ---- Hoja Resumen ----
   const shResumen = wb.addWorksheet("Resumen");
   shResumen.mergeCells("A1:D1");
-  shResumen.getCell("A1").value = "Golf Ciudad Real · Informe financiero";
+  shResumen.getCell("A1").value = `${titular} · Informe financiero`;
   shResumen.getCell("A1").font = { size: 16, bold: true, color: { argb: colorCabecera } };
   shResumen.mergeCells("A2:D2");
   shResumen.getCell("A2").value = `Periodo: ${fmtDate(desde)} — ${fmtDate(hasta)}   ·   Generado: ${fmtDate(new Date())}`;
@@ -2568,11 +2568,11 @@ async function exportarInformeExcel({ desde, hasta, ingresosManual, gastosManual
   const blob = new Blob([buffer], { type: "application/octet-stream" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = `informe_finanzas_${fmtDate(desde).replace(/ /g, "-")}_${fmtDate(hasta).replace(/ /g, "-")}.xlsx`; a.click();
+  a.href = url; a.download = `informe_finanzas_${titular === "JMCF" ? "JMCF_" : ""}${fmtDate(desde).replace(/ /g, "-")}_${fmtDate(hasta).replace(/ /g, "-")}.xlsx`; a.click();
   URL.revokeObjectURL(url);
 }
 
-async function exportarInformePDF({ desde, hasta, desgloseIngresos, desgloseGastos, transaccionesRango, totalIngresos, totalGastos, balance, incluirTransacciones }) {
+async function exportarInformePDF({ titular, desde, hasta, desgloseIngresos, desgloseGastos, transaccionesRango, totalIngresos, totalGastos, balance, incluirTransacciones }) {
   const { jsPDF } = await import("jspdf");
   const autoTable = (await import("jspdf-autotable")).default;
   const doc = new jsPDF({ unit: "pt", format: "a4" });
@@ -2585,7 +2585,7 @@ async function exportarInformePDF({ desde, hasta, desgloseIngresos, desgloseGast
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(18);
-    doc.text("Golf Ciudad Real", margen, 34);
+    doc.text(titular, margen, 34);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(11);
     doc.text("Informe financiero", margen, 52);
@@ -2681,7 +2681,7 @@ async function exportarInformePDF({ desde, hasta, desgloseIngresos, desgloseGast
     doc.text(`Golf B · Finanzas — página ${p} de ${paginas}`, anchoPagina / 2, doc.internal.pageSize.getHeight() - 20, { align: "center" });
   }
 
-  doc.save(`informe_finanzas_${fmtDate(desde).replace(/ /g, "-")}_${fmtDate(hasta).replace(/ /g, "-")}.pdf`);
+  doc.save(`informe_finanzas_${titular === "JMCF" ? "JMCF_" : ""}${fmtDate(desde).replace(/ /g, "-")}_${fmtDate(hasta).replace(/ /g, "-")}.pdf`);
 }
 
 /* ============================ INFORME PARA LA JUNTA DIRECTIVA ============================ */
@@ -3703,11 +3703,12 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
   const generar = async (formato) => {
     if (!tpvListo) return; // sin el TPV el informe saldría incompleto
     setError(""); setGenerando(formato);
+    const titular = entidad === "jmcf" ? "JMCF" : "Golf Ciudad Real";
     try {
       if (formato === "excel") {
-        await exportarInformeExcel({ desde, hasta, ...datosInforme });
+        await exportarInformeExcel({ titular, desde, hasta, ...datosInforme });
       } else {
-        await exportarInformePDF({ desde, hasta, ...datosInforme, incluirTransacciones });
+        await exportarInformePDF({ titular, desde, hasta, ...datosInforme, incluirTransacciones });
       }
     } catch (e) {
       console.warn("Error generando informe:", e);
