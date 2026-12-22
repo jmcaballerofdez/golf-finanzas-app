@@ -6184,7 +6184,24 @@ const bnMay = (v) => String(v || "").toUpperCase().normalize("NFD").replace(/[̀
 const bnMeses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const bnMesesC = ["E", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
 
-function bnCalcular(lineas, anio, ids) {
+// Cada año tiene su bonus, del 1 de enero al 31 de diciembre, sobre las ventas completas del año anterior.
+// El primero es el de 2026. Un año ya terminado se ve cerrado.
+const BN_PRIMER_ANIO = 2026;
+const bnAnios = (actual) => Array.from({ length: Math.max(1, actual - BN_PRIMER_ANIO + 1) }, (_, i) => Math.max(actual, BN_PRIMER_ANIO) - i);
+
+function BnSelectorAnio({ anio, setAnio }) {
+  const actual = new Date().getFullYear();
+  return (
+    <label style={{ fontSize: 13.5, fontWeight: 600, color: theme.ink, display: "inline-flex", alignItems: "center", gap: 8 }}>
+      Año del bonus
+      <select value={anio} onChange={(e) => setAnio(Number(e.target.value))} style={{ padding: "8px 10px", border: `1px solid ${theme.border}`, borderRadius: 8, fontSize: 14, background: "#fff", color: theme.ink }}>
+        {bnAnios(actual).map((a) => <option key={a} value={a}>{a}{a < actual ? " (cerrado)" : " (en curso)"}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function bnCalcular(lineas, anio, ids, cerrado) {
   const fam = (l) => BN_FAMILIAS.find((x) => x.es(bnMay(l.f), bnMay(l.s)));
   const L = [];
   lineas.forEach((l) => {
@@ -6192,8 +6209,9 @@ function bnCalcular(lineas, anio, ids) {
     if (f && ids.includes(f.id)) L.push({ ...l, fam: f.id, y: Number(l.d.slice(0, 4)), mm: Number(l.d.slice(5, 7)), dd: Number(l.d.slice(8, 10)), t: Number(l.t || 0) });
   });
   const dAct = L.filter((l) => l.y === anio);
-  if (dAct.length === 0) return null;
-  const corte = dAct.reduce((m, l) => (l.d > m ? l.d : m), "0000-00-00");
+  if (!L.some((l) => l.y === anio || l.y === anio - 1)) return null;
+  // Año cerrado: hasta el 31 de diciembre. Año recién empezado y aún sin ventas: todo a cero.
+  const corte = cerrado ? `${anio}-12-31` : dAct.reduce((m, l) => (l.d > m ? l.d : m), `${anio}-01-01`);
   const cm = Number(corte.slice(5, 7)), cd = Number(corte.slice(8, 10));
   const lcm = L.filter((l) => l.mm === cm);
   const actualMensual = dAct.filter((l) => l.mm === cm).every((l) => l.m);
@@ -6221,7 +6239,7 @@ function bnCalcular(lineas, anio, ids) {
     }
     return r;
   };
-  return { corte, cm, cd, mesCorteComparable, filas, acum26: acum(anio).map((v, i) => (i + 1 <= cm ? v : null)), acum25: acum(anio - 1) };
+  return { corte, sinVentas: dAct.length === 0, cm, cd, mesCorteComparable, filas, acum26: acum(anio).map((v, i) => (i + 1 <= cm ? v : null)), acum25: acum(anio - 1) };
 }
 
 /* Bonus por socios procedentes de clases: se apunta a mano el importe total del año y se
@@ -6283,8 +6301,10 @@ function BonusSociosCard({ anio, socios }) {
 }
 
 function BonusView({ tenantId }) {
-  const hoy = new Date();
-  const anio = hoy.getFullYear();
+  const actual = new Date().getFullYear();
+  const [elegido, setElegido] = useState(null); // null = el año en curso
+  const anio = elegido ?? actual;
+  const cerrado = anio < actual;
   const socios = useBonusSocios(anio);
   const [meses, setMeses] = useState(null);
   const [error, setError] = useState("");
@@ -6300,7 +6320,7 @@ function BonusView({ tenantId }) {
   }, [tenantId]);
 
   const lineas = useMemo(() => (meses || []).flatMap((d) => d.lineas || []), [meses]);
-  const R = useMemo(() => (meses ? bnCalcular(lineas, anio, BN_FAMILIAS.map((f) => f.id)) : null), [lineas, meses, anio]);
+  const R = useMemo(() => (meses ? bnCalcular(lineas, anio, BN_FAMILIAS.map((f) => f.id), cerrado) : null), [lineas, meses, anio, cerrado]);
   // Momento en que entró el último cambio de ventas desde Golfmanager.
   const ultimo = useMemo(() => (meses || []).filter((m) => m.id.startsWith(String(anio))).reduce((x, m) => Math.max(x, m.importadoEn?.toMillis?.() || 0), 0), [meses, anio]);
   const p = BONUS_PORC;
@@ -6328,7 +6348,7 @@ function BonusView({ tenantId }) {
       doc.setFont("helvetica", "bold"); doc.setFontSize(20); doc.setTextColor(27, 61, 46);
       doc.text("Mi bonus de ventas", M, 64);
       doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(110, 116, 110);
-      doc.text(`Golf Ciudad Real C.D. · ${anio} frente a ${anio - 1} · datos hasta el ${R.corte.split("-").reverse().join("/")} · ${pct} % sobre total con IVA`, M, 82);
+      doc.text(`Golf Ciudad Real C.D. · ${anio} frente a ${anio - 1} · ${cerrado ? "año cerrado a" : "datos hasta el"} ${R.corte.split("-").reverse().join("/")} · ${pct} % sobre total con IVA`, M, 82);
       doc.setDrawColor(200, 190, 160); doc.line(M, 92, W - M, 92);
       const caja = (x, tit, val, sub) => {
         doc.setFontSize(9); doc.setTextColor(110, 116, 110); doc.text(tit.toUpperCase(), x, 118);
@@ -6336,12 +6356,12 @@ function BonusView({ tenantId }) {
         doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(110, 116, 110); doc.text(sub, x, 160);
       };
       const e = (n) => new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 }).format(Math.round(n)) + " €";
-      caja(M, "Bonus a día de hoy", e(resumen.bonusHoy), `acumulado ${anio} vs ${anio - 1} completo`);
-      caja(M + 250, "Si el resto del año repite " + (anio - 1), e(resumen.bonusRitmo), "por el ritmo del mismo tramo");
+      caja(M, cerrado ? `Bonus final de ${anio}` : "Bonus a día de hoy", e(resumen.bonusHoy), cerrado ? `${anio} completo vs ${anio - 1} completo` : `acumulado ${anio} vs ${anio - 1} completo`);
+      if (!cerrado) caja(M + 250, "Si el resto del año repite " + (anio - 1), e(resumen.bonusRitmo), "por el ritmo del mismo tramo");
       let y = 200;
       const cols = [M, 190, 290, 380, 470];
       doc.setFontSize(8.5); doc.setTextColor(110, 116, 110); doc.setFont("helvetica", "bold");
-      ["FAMILIA", `${anio - 1} COMPLETO`, `${anio} A HOY`, "DIFERENCIA", "BONUS"].forEach((t, i) => doc.text(t, i === 0 ? cols[i] : cols[i] + 70, y, i === 0 ? {} : { align: "right" }));
+      ["FAMILIA", `${anio - 1} COMPLETO`, cerrado ? `${anio} COMPLETO` : `${anio} A HOY`, "DIFERENCIA", "BONUS"].forEach((t, i) => doc.text(t, i === 0 ? cols[i] : cols[i] + 70, y, i === 0 ? {} : { align: "right" }));
       doc.line(M, y + 6, W - M, y + 6); y += 24;
       doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(28, 33, 30);
       resumen.filas.forEach((r) => {
@@ -6398,13 +6418,16 @@ function BonusView({ tenantId }) {
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.16em", textTransform: "uppercase", color: theme.accent }}>Solo para ti</div>
           <h1 style={{ margin: "4px 0 0", fontSize: 26, color: theme.ink }}>Bonus {anio}</h1>
           <div style={{ fontSize: 13, color: theme.inkSoft, marginTop: 4 }}>
-            {R ? <>Ventas de Golf Ciudad Real con IVA, hasta el {R.corte.split("-").reverse().join("/")} · se actualiza solo desde Golfmanager, cada 15 minutos{ultimo ? ` · último cambio: ${new Date(ultimo).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}</> : "Cargando ventas…"}
+            {R && cerrado ? <>Año cerrado: ventas de Golf Ciudad Real con IVA, del 1 de enero al 31 de diciembre de {anio}, frente a {anio - 1}</> : R && R.sinVentas ? <>Bonus nuevo desde el 1 de enero: todavía no hay ventas de {anio}. Se actualiza solo desde Golfmanager</> : R ? <>Ventas de Golf Ciudad Real con IVA, hasta el {R.corte.split("-").reverse().join("/")} · se actualiza solo desde Golfmanager, cada 15 minutos{ultimo ? ` · último cambio: ${new Date(ultimo).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}</> : "Cargando ventas…"}
           </div>
         </div>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
+        <BnSelectorAnio anio={anio} setAnio={(a) => setElegido(a === actual ? null : a)} />
         <button onClick={descargarPDF} disabled={!resumen || pdfOcupado}
           style={{ background: theme.pine, color: "#fff", border: "none", borderRadius: 10, padding: "10px 16px", fontSize: 13.5, fontWeight: 600, cursor: resumen ? "pointer" : "default", opacity: resumen ? 1 : 0.5 }}>
           {pdfOcupado ? "Generando…" : "Descargar mi bonus (PDF)"}
         </button>
+        </div>
       </div>
 
       {error && <Card style={{ marginBottom: 16, color: theme.danger }}>{error}</Card>}
@@ -6414,17 +6437,17 @@ function BonusView({ tenantId }) {
         <>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 14, marginBottom: 16 }}>
             <Card>
-              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Bonus a día de hoy</div>
+              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>{cerrado ? `Bonus final de ${anio}` : "Bonus a día de hoy"}</div>
               <div style={{ fontSize: 34, fontWeight: 700, color: theme.pine, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusHoy)}</div>
-              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{pct} % de lo que cada familia ya supera a {anio - 1} completo{socios.importe > 0 ? ` + ${fmtEUR(socios.importe)} de socios procedentes de clases` : ""}</div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{pct} % de lo que cada familia {cerrado ? "superó" : "ya supera"} a {anio - 1} completo{socios.importe > 0 ? ` + ${fmtEUR(socios.importe)} de socios procedentes de clases` : ""}</div>
             </Card>
-            <Card>
+            {!cerrado && <Card>
               <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Si el resto del año repite {anio - 1}</div>
               <div style={{ fontSize: 34, fontWeight: 700, color: theme.accent, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusRitmo)}</div>
               <div style={{ fontSize: 12.5, color: theme.inkSoft }}>Por el ritmo del mismo tramo de {anio - 1}{R.mesCorteComparable ? "" : `; ${bnMeses[R.cm - 1]} en curso queda fuera`}{socios.importe > 0 ? "; incluye socios procedentes de clases" : ""}</div>
-            </Card>
+            </Card>}
             <Card>
-              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Familias que ya superan {anio - 1}</div>
+              <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Familias que {cerrado ? "superaron" : "ya superan"} {anio - 1}</div>
               <div style={{ fontSize: 34, fontWeight: 700, color: theme.ink, margin: "6px 0 2px" }}>{resumen.filas.filter((r) => r.dif > 0).length}<span style={{ fontSize: 18, color: theme.inkSoft }}> de {resumen.filas.length}</span></div>
               <div style={{ fontSize: 12.5, color: theme.inkSoft }}>Las que bajan no restan: solo cuenta lo que supera</div>
             </Card>
@@ -6436,7 +6459,7 @@ function BonusView({ tenantId }) {
                 <tr>
                   <th style={{ ...th, textAlign: "left" }}>Familia</th>
                   <th style={th}>{anio - 1} completo</th>
-                  <th style={th}>{anio} a hoy</th>
+                  <th style={th}>{anio} {cerrado ? "completo" : "a hoy"}</th>
                   <th style={th}>% del {anio - 1}</th>
                   <th style={th}>Diferencia</th>
                   <th style={th}>Tu bonus</th>
@@ -6477,7 +6500,7 @@ function BonusView({ tenantId }) {
               </tbody>
             </table>
             <div style={{ fontSize: 12, color: theme.inkSoft, marginTop: 10 }}>
-              Quedan por superar el año anterior: {resumen.filas.filter((r) => r.falta > 0).length === 0 ? "ninguna familia, todas lo superan." : resumen.filas.filter((r) => r.falta > 0).map((r) => `${r.f.nombre} (${fmtEUR(r.falta)})`).join(" · ")}.
+              {cerrado ? "No superaron" : "Quedan por superar"} el año anterior: {resumen.filas.filter((r) => r.falta > 0).length === 0 ? "ninguna familia, todas lo superan." : resumen.filas.filter((r) => r.falta > 0).map((r) => `${r.f.nombre} (${fmtEUR(r.falta)})`).join(" · ")}.
             </div>
           </Card>
 
@@ -6495,7 +6518,8 @@ function BonusView({ tenantId }) {
       <Card>
         <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft, marginBottom: 10 }}>Cómo se calcula</div>
         <div style={{ fontSize: 12.5, color: theme.inkSoft, lineHeight: 1.55 }}>
-          Para cada familia se compara el total con IVA de {anio} hasta hoy con el total completo de {anio - 1}; si lo supera, el {pct} % de la diferencia es tu bonus. Las familias que no llegan no restan.
+          Para cada familia se compara el total con IVA de {anio} {cerrado ? "completo" : "hasta hoy"} con el total completo de {anio - 1}; si lo supera, el {pct} % de la diferencia es tu bonus. Las familias que no llegan no restan.
+          El bonus de cada año se cierra el 31 de diciembre y el 1 de enero empieza uno nuevo sobre las ventas del año que acaba.
           La cuota extra de bombeo y la recarga de bono GF no se cuentan. «Bolas y uso de prácticas» agrupa ambas subfamilias.
           Todo sale solo de Golfmanager, también las ventas de hoy. Lo único que se escribe a mano es el importe de socios procedentes de clases.
         </div>
@@ -6515,12 +6539,14 @@ const BONUS_FAMILIAS = [
 
 function BonusVentas({ flat, ent }) {
   const [fam, setFam] = useState(-1); // -1 = las cuatro familias juntas
+  const actual = new Date().getFullYear();
+  const [elegido, setElegido] = useState(null); // null = el año en curso
+  const y = elegido ?? actual;
+  const cerrado = y < actual;
   const datos = useMemo(() => {
-    const diarias = flat.filter((l) => !l.m);
-    if (!diarias.length) return null;
-    let corte = diarias[0].d;
-    diarias.forEach((l) => { if (l.d > corte) corte = l.d; });
-    const y = Number(corte.slice(0, 4));
+    const diarias = flat.filter((l) => !l.m && Number(l.d.slice(0, 4)) === y);
+    if (!diarias.length && !flat.some((l) => Number(l.d.slice(0, 4)) === y - 1)) return null;
+    const corte = cerrado ? `${y}-12-31` : diarias.reduce((m, l) => (l.d > m ? l.d : m), `${y}-01-01`);
     const corteAnt = vgAnioAnt(corte);
     const finMes = (ym) => vgFinMes(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)));
     // Una línea solo-mensual cuenta solo si su mes entero cabe en el tramo (así no se cuenta de más a misma fecha).
@@ -6565,7 +6591,7 @@ function BonusVentas({ flat, ent }) {
       bonoIgual: vgR2(filas.reduce((s, f) => s + f.bonoIgual, 0)),
       bonoTotal: vgR2(filas.reduce((s, f) => s + f.bonoTotal, 0)),
     };
-  }, [flat, fam]);
+  }, [flat, fam, y, cerrado]);
   const socios = useBonusSocios(datos ? datos.y : null);
 
   if (ent !== "gcr") return <Card><div style={{ color: theme.inkSoft, fontSize: 14 }}>El bonus se calcula con las ventas de Golf Ciudad Real. Elige esa entidad arriba.</div></Card>;
@@ -6580,13 +6606,17 @@ function BonusVentas({ flat, ent }) {
 
   return (
     <>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, marginBottom: 16 }}>
+        <BnSelectorAnio anio={y} setAnio={(a) => setElegido(a === actual ? null : a)} />
+        {cerrado && <span style={{ fontSize: 13, color: theme.inkSoft }}>Año cerrado a 31 de diciembre de {y}.</span>}
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginBottom: 16 }}>
-        <Card>
+        {!cerrado && <Card>
           <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600 }}>Bonus a misma fecha (1 ene – {vgFmtDia(D.corte)} contra {vgFmtDia(D.corteAnt)} del año anterior)</div>
           <div style={{ fontSize: 28, fontWeight: 700, color: theme.ink, marginTop: 6 }}>{fmtEUR(D.bonoIgual + socios.importe)}</div>
-        </Card>
+        </Card>}
         <Card>
-          <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600 }}>Bonus frente al {D.y - 1} completo</div>
+          <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600 }}>{cerrado ? `Bonus final de ${D.y}, frente al` : "Bonus frente al"} {D.y - 1} completo</div>
           <div style={{ fontSize: 28, fontWeight: 700, color: theme.ink, marginTop: 6 }}>{fmtEUR(D.bonoTotal + socios.importe)}</div>
         </Card>
       </div>
@@ -6597,7 +6627,7 @@ function BonusVentas({ flat, ent }) {
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead><tr>
             <th style={{ ...th, textAlign: "left" }}>Familia</th>
-            <th style={th}>{D.y - 1} misma fecha</th><th style={th}>{D.y} hasta hoy</th><th style={th}>Diferencia</th><th style={th}>Bonus</th>
+            <th style={th}>{D.y - 1} misma fecha</th><th style={th}>{D.y} {cerrado ? "completo" : "hasta hoy"}</th><th style={th}>Diferencia</th><th style={th}>Bonus</th>
             <th style={th}>{D.y - 1} completo</th><th style={th}>Diferencia</th><th style={th}>Bonus</th><th style={th}>% del {D.y - 1}</th>
           </tr></thead>
           <tbody>
