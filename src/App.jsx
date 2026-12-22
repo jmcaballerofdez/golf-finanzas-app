@@ -3628,7 +3628,7 @@ async function jtExcel(D, meta) {
   URL.revokeObjectURL(a.href);
 }
 
-function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
+function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio }) {
   const [preset, setPreset] = useState("mes");
   const now = new Date();
   const [desdeManual, setDesdeManual] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10));
@@ -3649,6 +3649,28 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
 
   const { desde, hasta } = useMemo(() => calcularRango(preset, desdeManual, hastaManual), [preset, desdeManual, hastaManual]);
 
+  // JMCF: ventas del TPV del periodo (ventas_jmcf), con el mismo criterio que el Resumen.
+  // Son cobros aparte de los de las apps Proshop y Academia, así que se suman.
+  const [tpv, setTpv] = useState({ clave: "", lineas: [], error: false });
+  const claveTpv = entidad === "jmcf" && tenantId ? `${tenantId}|${jtIso(desde)}|${jtIso(hasta)}` : "";
+  useEffect(() => {
+    if (!claveTpv) return undefined;
+    let vivo = true;
+    const [, d1, d2] = claveTpv.split("|");
+    getDocs(collection(db, `clubes/${tenantId}/${VG_ENTS.jmcf.col}`))
+      .then((snap) => {
+        const lineas = snap.docs.flatMap((m) => m.data().lineas || []).filter((l) => l.d >= d1 && l.d <= d2);
+        if (vivo) setTpv({ clave: claveTpv, lineas, error: false });
+      })
+      .catch((e) => {
+        console.warn("Ventas del TPV para el informe:", e);
+        if (vivo) setTpv({ clave: claveTpv, lineas: [], error: true });
+      });
+    return () => { vivo = false; };
+  }, [claveTpv, tenantId]);
+  const tpvListo = !claveTpv || (tpv.clave === claveTpv && !tpv.error);
+  const tpvError = !!claveTpv && tpv.clave === claveTpv && tpv.error;
+
   const datosInforme = useMemo(() => {
     const enRango = (t) => { const f = aFecha(t.date); return f >= desde && f <= hasta; };
     const transaccionesRango = transacciones.filter(enRango);
@@ -3659,16 +3681,27 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
 
     const desgloseIngresos = agruparPorCategoriaGenerico(ingresosManual).filter((d) => d.category !== "Proshop");
     if (totalProshopAuto > 0) desgloseIngresos.push({ category: "Proshop", total: totalProshopAuto });
+    const porFamilia = {};
+    if (claveTpv && tpvListo) tpv.lineas.forEach((l) => {
+      const suNegocio = /academia/i.test(String(l.f || "")) ? "academia" : "proshop";
+      if (negocio && negocio !== "todo" && negocio !== suNegocio) return;
+      const c = `TPV · ${xlTitulo(l.f)}`;
+      porFamilia[c] = (porFamilia[c] || 0) + Number(l.t || 0);
+    });
+    const lineasTpv = Object.entries(porFamilia).map(([category, total]) => ({ category, total: vgR2(total) }));
+    const totalTpv = vgR2(lineasTpv.reduce((s, l) => s + l.total, 0));
+    desgloseIngresos.push(...lineasTpv);
     desgloseIngresos.sort((a, b) => b.total - a.total);
     const desgloseGastos = agruparPorCategoriaGenerico(gastosManual);
 
-    const totalIngresos = ingresosManual.reduce((s, t) => s + Number(t.amount), 0) + totalProshopAuto;
+    const totalIngresos = ingresosManual.reduce((s, t) => s + Number(t.amount), 0) + totalProshopAuto + totalTpv;
     const totalGastos = gastosManual.reduce((s, t) => s + Number(t.amount), 0);
 
-    return { transaccionesRango, ingresosManual, gastosManual, totalProshopAuto, desgloseIngresos, desgloseGastos, totalIngresos, totalGastos, balance: totalIngresos - totalGastos };
-  }, [transacciones, ventasProshop, desde, hasta]);
+    return { transaccionesRango, ingresosManual, gastosManual, totalProshopAuto, totalTpv, desgloseIngresos, desgloseGastos, totalIngresos, totalGastos, balance: totalIngresos - totalGastos };
+  }, [transacciones, ventasProshop, desde, hasta, tpv, tpvListo, claveTpv, negocio]);
 
   const generar = async (formato) => {
+    if (!tpvListo) return; // sin el TPV el informe saldría incompleto
     setError(""); setGenerando(formato);
     try {
       if (formato === "excel") {
@@ -3848,12 +3881,21 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
           <div><div style={{ fontSize: 11, color: theme.inkSoft, fontWeight: 600 }}>BALANCE</div><div style={{ fontSize: 20, fontWeight: 700, color: theme.ink, fontFamily: "Playfair Display, serif" }}>{fmtEUR(datosInforme.balance)}</div></div>
           <div><div style={{ fontSize: 11, color: theme.inkSoft, fontWeight: 600 }}>TRANSACCIONES</div><div style={{ fontSize: 20, fontWeight: 700, color: theme.ink, fontFamily: "Playfair Display, serif" }}>{datosInforme.transaccionesRango.length}</div></div>
         </div>
+        {claveTpv && (
+          <div style={{ fontSize: 12.5, color: tpvError ? theme.danger : theme.inkSoft }}>
+            {tpvError
+              ? "No se han podido leer las ventas del TPV. Recarga la página antes de descargar el informe: saldría incompleto."
+              : !tpvListo
+              ? "Cargando las ventas del TPV…"
+              : <>Los ingresos incluyen <b>{fmtEUR(datosInforme.totalTpv)}</b> del TPV.</>}
+          </div>
+        )}
       </Card>
 
       <div style={{ display: "flex", gap: 12 }}>
         <button
           onClick={() => generar("excel")}
-          disabled={!!generando}
+          disabled={!!generando || !tpvListo}
           style={{
             flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
             padding: "14px 0", borderRadius: 12, border: "none",
@@ -3865,7 +3907,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad }) {
         </button>
         <button
           onClick={() => generar("pdf")}
-          disabled={!!generando}
+          disabled={!!generando || !tpvListo}
           style={{
             flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
             padding: "14px 0", borderRadius: 12, border: "none",
@@ -7859,7 +7901,7 @@ function App() {
           <TransaccionesView transacciones={transaccionesVista} onAdd={handleAddTransaccion} onAddVarios={handleAddVarios} onActualizar={handleActualizarTransaccion} onActualizarVarios={handleActualizarVarios} categorias={categorias || CATEGORIAS_DEFECTO} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} onCambiarDestino={handleCambiarDestino} onCambiarPago={handleCambiarPago} onBorrar={handleBorrarTransaccion} ingresosAcademia={ingresosAcademia} />
         )}
         {active === "informes" && (
-          <InformesView transacciones={transaccionesVista} ventasProshop={ventasProshopVista} tenantId={tenantId} entidad={entidad} />
+          <InformesView transacciones={transaccionesVista} ventasProshop={ventasProshopVista} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} />
         )}
         {active === "ventas_gcr" && <VentasGCRView tenantId={tenantId} esSuper={role === "superadmin"} ventasProshop={ventasProshop} ingresosAcademia={ingresosAcademia} />}
         {active === "pyg" && <PygView entidad={entidad} transacciones={transaccionesVista} />}
