@@ -6158,9 +6158,64 @@ function bnCalcular(lineas, anio, ids) {
   return { corte, cm, cd, mesCorteComparable, filas, acum26: acum(anio).map((v, i) => (i + 1 <= cm ? v : null)), acum25: acum(anio - 1) };
 }
 
+/* Bonus por socios procedentes de clases: importe anual que se apunta a mano (ya es el 20 %, no se le
+   vuelve a aplicar porcentaje). Se guarda en la colección privada del superadmin (la de «Mi jornada»,
+   documento bonus-AÑO) y nunca en el código, porque el repositorio es público. */
+const bnDocSocios = (anio) => doc(db, "clubes", "ciudad-real", "jornada_superadmin", `bonus-${anio}`);
+
+function useBonusSocios(anio) {
+  const [estado, setEstado] = useState({ anio: null, importe: 0, error: "" });
+  useEffect(() => {
+    if (!anio) return;
+    return onSnapshot(
+      bnDocSocios(anio),
+      (d) => setEstado({ anio, importe: Number((d.exists() && d.data().sociosClases) || 0), error: "" }),
+      (e) => setEstado({ anio, importe: 0, error: "No se pudo leer el bonus de socios procedentes de clases: " + (e && e.message ? e.message : "error") })
+    );
+  }, [anio]);
+  return estado.anio === anio ? { ...estado, cargado: !estado.error } : { importe: 0, error: "", cargado: false };
+}
+
+function BonusSociosCard({ anio, socios }) {
+  const [texto, setTexto] = useState("");
+  const [aviso, setAviso] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  useEffect(() => { setTexto(socios.importe ? String(socios.importe) : ""); }, [socios.importe, anio]);
+  const valor = Number(texto || 0);
+  const valido = Number.isFinite(valor) && valor >= 0;
+  const guardar = async () => {
+    setOcupado(true); setAviso("");
+    try {
+      await setDoc(bnDocSocios(anio), { tipo: "bonus", anio, sociosClases: valor, actualizadoEn: Date.now() }, { merge: true });
+      setAviso("Guardado.");
+    } catch (e) {
+      setAviso("No se pudo guardar: " + (e && e.message ? e.message : "error"));
+    }
+    setOcupado(false);
+  };
+  return (
+    <Card style={{ marginBottom: 16 }}>
+      <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 4 }}>Socios procedentes de clases · {anio}</div>
+      <div style={{ fontSize: 12.5, color: theme.inkSoft, marginBottom: 10 }}>Escribe el total de tu 20 % de los socios que vienen de clases. Se suma tal cual a tu bonus.</div>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+        <input type="number" min="0" step="0.01" value={texto} disabled={!socios.cargado} aria-label="Importe del bonus por socios procedentes de clases"
+          onChange={(e) => { setTexto(e.target.value); setAviso(""); }}
+          style={{ width: 130, padding: "8px 10px", border: `1px solid ${theme.border}`, borderRadius: 8, fontSize: 14 }} /> €
+        <button onClick={guardar} disabled={!socios.cargado || ocupado || !valido || valor === socios.importe}
+          style={{ background: theme.pine, color: "#fff", border: "none", borderRadius: 10, padding: "9px 16px", fontSize: 13.5, fontWeight: 600, cursor: "pointer", opacity: !socios.cargado || ocupado || !valido || valor === socios.importe ? 0.5 : 1 }}>
+          {ocupado ? "Guardando…" : "Guardar"}
+        </button>
+        {aviso && <span style={{ fontSize: 13, color: theme.inkSoft }}>{aviso}</span>}
+      </div>
+      {socios.error && <div style={{ fontSize: 13, color: theme.danger, marginTop: 8 }}>{socios.error}</div>}
+    </Card>
+  );
+}
+
 function BonusView({ tenantId }) {
   const hoy = new Date();
   const anio = hoy.getFullYear();
+  const socios = useBonusSocios(anio);
   const [meses, setMeses] = useState(null);
   const [error, setError] = useState("");
   const [aj, setAj] = useState(() => {
@@ -6195,8 +6250,8 @@ function BonusView({ tenantId }) {
       const difTramo = r.tr26 - r.tr25; // mismo tramo del año anterior
       return { ...r, dif, bonusHoy: p * mas(dif), difTramo, bonusRitmo: p * mas(difTramo), pctCumplido: r.tot25 ? (r.tot26 / r.tot25) * 100 : null, falta: mas(r.tot25 - r.tot26) };
     });
-    return { filas, bonusHoy: filas.reduce((s, r) => s + r.bonusHoy, 0), bonusRitmo: filas.reduce((s, r) => s + r.bonusRitmo, 0) };
-  }, [R, p]);
+    return { filas, bonusHoy: socios.importe + filas.reduce((s, r) => s + r.bonusHoy, 0), bonusRitmo: socios.importe + filas.reduce((s, r) => s + r.bonusRitmo, 0) };
+  }, [R, p, socios.importe]);
 
   const cambiarFam = (id) => setAj((a) => ({ ...a, ids: a.ids.includes(id) ? a.ids.filter((x) => x !== id) : [...a.ids, id] }));
   const [pdfOcupado, setPdfOcupado] = useState(false);
@@ -6232,6 +6287,11 @@ function BonusView({ tenantId }) {
         [e(r.tot25), e(r.tot26), (r.dif >= 0 ? "+" : "") + e(r.dif), e(r.bonusHoy)].forEach((t, i) => doc.text(t, cols[i + 1] + 70, y, { align: "right" }));
         y += 22;
       });
+      if (socios.importe > 0) {
+        doc.text("Socios procedentes de clases (20 %)", cols[0], y);
+        doc.text(e(socios.importe), cols[4] + 70, y, { align: "right" });
+        y += 22;
+      }
       doc.line(M, y - 8, W - M, y - 8);
       doc.setFont("helvetica", "bold");
       doc.text("Total", cols[0], y + 6);
@@ -6294,12 +6354,12 @@ function BonusView({ tenantId }) {
             <Card>
               <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Bonus a día de hoy</div>
               <div style={{ fontSize: 34, fontWeight: 700, color: theme.pine, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusHoy)}</div>
-              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{aj.pct} % de lo que cada familia ya supera a {anio - 1} completo</div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{aj.pct} % de lo que cada familia ya supera a {anio - 1} completo{socios.importe > 0 ? ` + ${fmtEUR(socios.importe)} de socios procedentes de clases` : ""}</div>
             </Card>
             <Card>
               <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Si el resto del año repite {anio - 1}</div>
               <div style={{ fontSize: 34, fontWeight: 700, color: theme.accent, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusRitmo)}</div>
-              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>Por el ritmo del mismo tramo de {anio - 1}{R.mesCorteComparable ? "" : `; ${bnMeses[R.cm - 1]} en curso queda fuera`}</div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>Por el ritmo del mismo tramo de {anio - 1}{R.mesCorteComparable ? "" : `; ${bnMeses[R.cm - 1]} en curso queda fuera`}{socios.importe > 0 ? "; incluye socios procedentes de clases" : ""}</div>
             </Card>
             <Card>
               <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Familias que ya superan {anio - 1}</div>
@@ -6338,6 +6398,12 @@ function BonusView({ tenantId }) {
                     <td style={{ ...td, fontWeight: 700, color: theme.pine }}>{fmtEUR(r.bonusHoy)}</td>
                   </tr>
                 ))}
+                {socios.importe > 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ ...td, textAlign: "left", fontWeight: 600, color: theme.ink }}>Socios procedentes de clases (20 %)</td>
+                    <td style={{ ...td, fontWeight: 700, color: theme.pine }}>{fmtEUR(socios.importe)}</td>
+                  </tr>
+                )}
                 <tr>
                   <td style={{ ...td, textAlign: "left", fontWeight: 700, borderTop: `2px solid ${theme.border}` }}>Total</td>
                   <td style={{ ...td, borderTop: `2px solid ${theme.border}`, color: theme.inkSoft }}>{fmtEUR(resumen.filas.reduce((s, r) => s + r.tot25, 0))}</td>
@@ -6361,6 +6427,8 @@ function BonusView({ tenantId }) {
           </Card>
         </>
       )}
+
+      <BonusSociosCard anio={anio} socios={socios} />
 
       <Card>
         <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft, marginBottom: 10 }}>Cómo se calcula</div>
@@ -6448,6 +6516,7 @@ function BonusVentas({ flat, ent }) {
       bonoTotal: vgR2(filas.reduce((s, f) => s + f.bonoTotal, 0)),
     };
   }, [flat, fam]);
+  const socios = useBonusSocios(datos ? datos.y : null);
 
   if (ent !== "gcr") return <Card><div style={{ color: theme.inkSoft, fontSize: 14 }}>El bonus se calcula con las ventas de Golf Ciudad Real. Elige esa entidad arriba.</div></Card>;
   if (!datos) return <Card><div style={{ color: theme.inkSoft, fontSize: 14 }}>No hay ventas diarias cargadas para calcular el bonus.</div></Card>;
@@ -6464,11 +6533,11 @@ function BonusVentas({ flat, ent }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginBottom: 16 }}>
         <Card>
           <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600 }}>Bonus a misma fecha (1 ene – {vgFmtDia(D.corte)} contra {vgFmtDia(D.corteAnt)} del año anterior)</div>
-          <div style={{ fontSize: 28, fontWeight: 700, color: theme.ink, marginTop: 6 }}>{fmtEUR(D.bonoIgual)}</div>
+          <div style={{ fontSize: 28, fontWeight: 700, color: theme.ink, marginTop: 6 }}>{fmtEUR(D.bonoIgual + socios.importe)}</div>
         </Card>
         <Card>
           <div style={{ fontSize: 12, color: theme.inkSoft, fontWeight: 600 }}>Bonus frente al {D.y - 1} completo</div>
-          <div style={{ fontSize: 28, fontWeight: 700, color: theme.ink, marginTop: 6 }}>{fmtEUR(D.bonoTotal)}</div>
+          <div style={{ fontSize: 28, fontWeight: 700, color: theme.ink, marginTop: 6 }}>{fmtEUR(D.bonoTotal + socios.importe)}</div>
         </Card>
       </div>
 
@@ -6492,16 +6561,26 @@ function BonusVentas({ flat, ent }) {
                 <td style={td}>{f.pct == null ? "—" : f.pct.toFixed(1).replace(".", ",") + " %"}</td>
               </tr>
             ))}
+            {socios.importe > 0 && (
+              <tr>
+                <td colSpan={4} style={{ ...td, textAlign: "left" }}>Socios procedentes de clases (20 %)</td>
+                <td style={{ ...td, fontWeight: 700 }}>{fmtEUR(socios.importe)}</td>
+                <td colSpan={2} style={td}></td>
+                <td style={{ ...td, fontWeight: 700 }}>{fmtEUR(socios.importe)}</td><td style={td}></td>
+              </tr>
+            )}
             <tr>
               <td style={{ ...td, textAlign: "left", fontWeight: 700 }}>Total</td>
               <td style={{ ...td, fontWeight: 700 }}>{fmtEUR(tot("igual"))}</td><td style={{ ...td, fontWeight: 700 }}>{fmtEUR(tot("a"))}</td>
-              <td style={td}></td><td style={{ ...td, fontWeight: 700 }}>{fmtEUR(D.bonoIgual)}</td>
+              <td style={td}></td><td style={{ ...td, fontWeight: 700 }}>{fmtEUR(D.bonoIgual + socios.importe)}</td>
               <td style={{ ...td, fontWeight: 700 }}>{fmtEUR(tot("total"))}</td>
-              <td style={td}></td><td style={{ ...td, fontWeight: 700 }}>{fmtEUR(D.bonoTotal)}</td><td style={td}></td>
+              <td style={td}></td><td style={{ ...td, fontWeight: 700 }}>{fmtEUR(D.bonoTotal + socios.importe)}</td><td style={td}></td>
             </tr>
           </tbody>
         </table>
       </Card>
+
+      <BonusSociosCard anio={D.y} socios={socios} />
 
       <Card style={{ marginBottom: 16, overflowX: "auto" }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 10 }}>
