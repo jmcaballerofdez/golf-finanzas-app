@@ -6698,7 +6698,13 @@ function vgSepararMes(delClub, deJmcf) {
   return { copiadas: ajenas.filter(esta), sinCopia: ajenas.filter((l) => !esta(l)), quedan: (delClub || []).filter((l) => !xlEsDeJmcf(l) || !esta(l)) };
 }
 
-// Borra de las ventas del club las líneas de JMCF ya copiadas en su sitio. Solo aparece si queda alguna.
+// Histórico anterior a 2025: solo está en el club y es de José, así que se puede pasar a ventas_jmcf. Desde 2025
+// lo mantiene la lectura de Golfmanager y no se toca. Si JMCF ya tiene ventas de ese mes, tampoco: evita duplicar.
+const VG_JMCF_AUTO = "2025-01";
+const vgSePuedePasar = (id, sinCopia, deJmcf) => id < VG_JMCF_AUTO && sinCopia.length > 0 && !(deJmcf || []).length;
+
+// Borra de las ventas del club las líneas de JMCF ya copiadas en su sitio, y pasa a JMCF el histórico
+// que solo estaba en el club. Solo aparece si queda alguna.
 function LimpiarClub({ tenantId, meses, alTerminar }) {
   const [rev, setRev] = useState(null);
   const [copia, setCopia] = useState(false);
@@ -6714,8 +6720,14 @@ function LimpiarClub({ tenantId, meses, alTerminar }) {
     try {
       const [g, j] = await Promise.all([getDocs(collection(db, col("ventas_gcr"))), getDocs(collection(db, col("ventas_jmcf")))]);
       const dj = Object.fromEntries(j.docs.map((d) => [d.id, d.data().lineas || []]));
-      const r = g.docs.map((d) => ({ id: d.id, original: d.data(), ...vgSepararMes(d.data().lineas, dj[d.id]) })).filter((m) => m.copiadas.length + m.sinCopia.length > 0);
-      setRev({ meses: r, copiadas: r.flatMap((m) => m.copiadas), sinCopia: r.flatMap((m) => m.sinCopia) });
+      const r = g.docs
+        .map((d) => ({ id: d.id, original: d.data(), ...vgSepararMes(d.data().lineas, dj[d.id]) }))
+        .filter((m) => m.copiadas.length + m.sinCopia.length > 0)
+        .map((m) => ({ ...m, pasar: vgSePuedePasar(m.id, m.sinCopia, dj[m.id]) }));
+      const pasan = r.filter((m) => m.pasar).flatMap((m) => m.sinCopia);
+      const porAnio = {};
+      pasan.forEach((l) => { const a = l.d.slice(0, 4), x = (porAnio[a] = porAnio[a] || { n: 0, t: 0 }); x.n += 1; x.t += l.t; });
+      setRev({ meses: r, copiadas: r.flatMap((m) => m.copiadas), pasan, porAnio: Object.entries(porAnio).sort(), sinCopia: r.filter((m) => !m.pasar).flatMap((m) => m.sinCopia) });
     } catch (e) { setMsg("No se pudo comprobar: " + e.message); }
     setOcupado(false);
   };
@@ -6724,7 +6736,7 @@ function LimpiarClub({ tenantId, meses, alTerminar }) {
     const datos = rev.meses.map(({ id, original }) => ({ id, anio: original.anio, mes: original.mes, lineas: original.lineas }));
     const url = URL.createObjectURL(new Blob([JSON.stringify(datos)], { type: "application/json" }));
     const a = document.createElement("a");
-    a.href = url; a.download = "copia_ventas_club_antes_de_borrar.json"; a.click();
+    a.href = url; a.download = `copia_ventas_club_antes_de_${rev.pasan.length ? "pasar" : "borrar"}.json`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setCopia(true);
   };
@@ -6755,6 +6767,35 @@ function LimpiarClub({ tenantId, meses, alTerminar }) {
     await alTerminar();
   };
 
+  const pasar = async () => {
+    if (!window.confirm(`¿Pasar a JMCF ${rev.pasan.length} líneas (${fmtEUR(suma(rev.pasan))}) que ahora solo están en el club? Los totales del club no cambian, porque ya no se contaban.`)) return;
+    setOcupado(true);
+    let n = 0;
+    try {
+      for (const { id, pasar: si } of rev.meses) {
+        if (!si) continue;
+        const refG = doc(db, col("ventas_gcr"), id), refJ = doc(db, col("ventas_jmcf"), id);
+        // Cada mes se escribe en JMCF y se quita del club a la vez: o se hacen las dos cosas o ninguna.
+        n += await runTransaction(db, async (tx) => {
+          const [g, j] = [await tx.get(refG), await tx.get(refJ)];
+          if (!g.exists()) return 0;
+          const deJ = j.exists() ? j.data().lineas || [] : [];
+          const lineas = g.data().lineas || [], suyas = lineas.filter(xlEsDeJmcf);
+          if (!vgSePuedePasar(id, suyas, deJ)) return 0;
+          const { id: _a, ...mesJ } = vgDocMes(id, suyas);
+          const { id: _b, ...mesG } = vgDocMes(id, lineas.filter((l) => !xlEsDeJmcf(l)));
+          tx.set(refJ, { ...mesJ, origen: "historico_club", importadoEn: serverTimestamp() });
+          tx.set(refG, { ...g.data(), ...mesG });
+          return suyas.length;
+        });
+      }
+      setMsg(`Hecho: ${n} líneas pasadas a JMCF. Ya no están en el club.`);
+    } catch (e) { setMsg(`Se detuvo después de pasar ${n} líneas: ${e.message}. Puedes volver a comprobar y seguir.`); }
+    setRev(null);
+    setOcupado(false);
+    await alTerminar();
+  };
+
   const bt = (activo, color) => ({ padding: "8px 14px", borderRadius: 8, border: "none", fontWeight: 600, fontSize: 13, background: activo ? color : theme.border, color: activo ? "#fff" : theme.inkSoft, cursor: activo ? "pointer" : "default" });
   return (
     <Card style={{ marginBottom: 20 }}>
@@ -6770,13 +6811,20 @@ function LimpiarClub({ tenantId, meses, alTerminar }) {
       )}
       {rev && (
         <div style={{ marginTop: 14, fontSize: 14, color: theme.ink, lineHeight: 1.7 }}>
+          {rev.pasan.length > 0 && (
+            <div style={{ marginBottom: 8 }}>
+              <div>Histórico tuyo que solo está en el club y pasaría a JMCF: <b>{rev.pasan.length}</b> líneas · <b>{fmtEUR(suma(rev.pasan))}</b></div>
+              {rev.porAnio.map(([a, x]) => <div key={a} style={{ fontSize: 13, color: theme.inkSoft }}>{a}: {x.n} líneas · {fmtEUR(vgR2(x.t))}</div>)}
+            </div>
+          )}
           <div>Están también en JMCF y se borrarían del club: <b>{rev.copiadas.length}</b> líneas · <b>{fmtEUR(suma(rev.copiadas))}</b></div>
           <div>No están igual en JMCF y <b>no se tocan</b>: <b>{rev.sinCopia.length}</b> líneas · <b>{fmtEUR(suma(rev.sinCopia))}</b></div>
           {rev.sinCopia.slice(0, 20).map((l, i) => <div key={i} style={{ fontSize: 12, color: theme.inkSoft }}>{vgFmtDia(l.d)} · {l.p} · {fmtEUR(l.t)}</div>)}
-          {rev.copiadas.length > 0 && (
+          {rev.copiadas.length + rev.pasan.length > 0 && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
               <button onClick={descargar} disabled={ocupado} style={bt(!ocupado, theme.success)}>2. Descargar copia</button>
-              <button onClick={borrar} disabled={!copia || ocupado} style={bt(copia && !ocupado, theme.danger)}>3. Borrar del club</button>
+              {rev.pasan.length > 0 && <button onClick={pasar} disabled={!copia || ocupado} style={bt(copia && !ocupado, theme.success)}>3. Pasar a JMCF</button>}
+              {rev.copiadas.length > 0 && <button onClick={borrar} disabled={!copia || ocupado} style={bt(copia && !ocupado, theme.danger)}>{rev.pasan.length > 0 ? "4" : "3"}. Borrar del club</button>}
             </div>
           )}
         </div>
