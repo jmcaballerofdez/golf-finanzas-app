@@ -6180,7 +6180,6 @@ const BN_FAMILIAS = [
   { id: "inf", nombre: "Academia · escuela infantil", es: (f, s) => s.includes("ESCUELA INFANTIL") },
   { id: "bolas", nombre: "Bolas y uso de prácticas", es: (f, s) => s.startsWith("BOLAS DE PRACTICAS") || s.startsWith("USO PRACTICAS") },
 ];
-const BN_CLAVE = "golfb_bonus_ajustes";
 const bnMay = (v) => String(v || "").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const bnMeses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const bnMesesC = ["E", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
@@ -6289,16 +6288,7 @@ function BonusView({ tenantId }) {
   const socios = useBonusSocios(anio);
   const [meses, setMeses] = useState(null);
   const [error, setError] = useState("");
-  const [aj, setAj] = useState(() => {
-    try {
-      const j = JSON.parse(localStorage.getItem(BN_CLAVE) || "null");
-      if (j && typeof j.pct === "number" && Array.isArray(j.ids)) return j;
-    } catch (e) {}
-    return { pct: 20, ids: BN_FAMILIAS.map((f) => f.id) };
-  });
-  useEffect(() => {
-    try { localStorage.setItem(BN_CLAVE, JSON.stringify(aj)); } catch (e) {}
-  }, [aj]);
+  const pct = BONUS_PORC * 100; // fijo: lo único que se escribe a mano es la cifra de socios
 
   useEffect(() => {
     if (!tenantId) return;
@@ -6310,8 +6300,10 @@ function BonusView({ tenantId }) {
   }, [tenantId]);
 
   const lineas = useMemo(() => (meses || []).flatMap((d) => d.lineas || []), [meses]);
-  const R = useMemo(() => (meses ? bnCalcular(lineas, anio, aj.ids) : null), [lineas, meses, anio, aj.ids]);
-  const p = (aj.pct || 0) / 100;
+  const R = useMemo(() => (meses ? bnCalcular(lineas, anio, BN_FAMILIAS.map((f) => f.id)) : null), [lineas, meses, anio]);
+  // Momento en que entró el último cambio de ventas desde Golfmanager.
+  const ultimo = useMemo(() => (meses || []).filter((m) => m.id.startsWith(String(anio))).reduce((x, m) => Math.max(x, m.importadoEn?.toMillis?.() || 0), 0), [meses, anio]);
+  const p = BONUS_PORC;
   const mas = (x) => Math.max(0, x);
 
   const resumen = useMemo(() => {
@@ -6324,7 +6316,6 @@ function BonusView({ tenantId }) {
     return { filas, bonusHoy: socios.importe + filas.reduce((s, r) => s + r.bonusHoy, 0), bonusRitmo: socios.importe + filas.reduce((s, r) => s + r.bonusRitmo, 0) };
   }, [R, p, socios.importe]);
 
-  const cambiarFam = (id) => setAj((a) => ({ ...a, ids: a.ids.includes(id) ? a.ids.filter((x) => x !== id) : [...a.ids, id] }));
   const [pdfOcupado, setPdfOcupado] = useState(false);
 
   const descargarPDF = async () => {
@@ -6337,7 +6328,7 @@ function BonusView({ tenantId }) {
       doc.setFont("helvetica", "bold"); doc.setFontSize(20); doc.setTextColor(27, 61, 46);
       doc.text("Mi bonus de ventas", M, 64);
       doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(110, 116, 110);
-      doc.text(`Golf Ciudad Real C.D. · ${anio} frente a ${anio - 1} · datos hasta el ${R.corte.split("-").reverse().join("/")} · ${aj.pct} % sobre total con IVA`, M, 82);
+      doc.text(`Golf Ciudad Real C.D. · ${anio} frente a ${anio - 1} · datos hasta el ${R.corte.split("-").reverse().join("/")} · ${pct} % sobre total con IVA`, M, 82);
       doc.setDrawColor(200, 190, 160); doc.line(M, 92, W - M, 92);
       const caja = (x, tit, val, sub) => {
         doc.setFontSize(9); doc.setTextColor(110, 116, 110); doc.text(tit.toUpperCase(), x, 118);
@@ -6407,7 +6398,7 @@ function BonusView({ tenantId }) {
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.16em", textTransform: "uppercase", color: theme.accent }}>Solo para ti</div>
           <h1 style={{ margin: "4px 0 0", fontSize: 26, color: theme.ink }}>Bonus {anio}</h1>
           <div style={{ fontSize: 13, color: theme.inkSoft, marginTop: 4 }}>
-            {R ? <>Ventas de Golf Ciudad Real con IVA, hasta el {R.corte.split("-").reverse().join("/")} · se actualiza solo cuando entra la importación diaria</> : "Cargando ventas…"}
+            {R ? <>Ventas de Golf Ciudad Real con IVA, hasta el {R.corte.split("-").reverse().join("/")} · se actualiza solo desde Golfmanager, cada 15 minutos{ultimo ? ` · último cambio: ${new Date(ultimo).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}</> : "Cargando ventas…"}
           </div>
         </div>
         <button onClick={descargarPDF} disabled={!resumen || pdfOcupado}
@@ -6425,7 +6416,7 @@ function BonusView({ tenantId }) {
             <Card>
               <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Bonus a día de hoy</div>
               <div style={{ fontSize: 34, fontWeight: 700, color: theme.pine, margin: "6px 0 2px" }}>{fmtEUR(resumen.bonusHoy)}</div>
-              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{aj.pct} % de lo que cada familia ya supera a {anio - 1} completo{socios.importe > 0 ? ` + ${fmtEUR(socios.importe)} de socios procedentes de clases` : ""}</div>
+              <div style={{ fontSize: 12.5, color: theme.inkSoft }}>{pct} % de lo que cada familia ya supera a {anio - 1} completo{socios.importe > 0 ? ` + ${fmtEUR(socios.importe)} de socios procedentes de clases` : ""}</div>
             </Card>
             <Card>
               <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft }}>Si el resto del año repite {anio - 1}</div>
@@ -6503,22 +6494,10 @@ function BonusView({ tenantId }) {
 
       <Card>
         <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: theme.inkSoft, marginBottom: 10 }}>Cómo se calcula</div>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14, marginBottom: 12 }}>
-          <label style={{ fontSize: 13.5, color: theme.ink }}>
-            Porcentaje{" "}
-            <input type="number" min="0" max="100" step="0.5" value={aj.pct} onChange={(e) => setAj((a) => ({ ...a, pct: Number(e.target.value) }))}
-              style={{ width: 70, padding: "6px 8px", border: `1px solid ${theme.border}`, borderRadius: 8, fontSize: 14 }} /> %
-          </label>
-          {BN_FAMILIAS.map((f) => (
-            <label key={f.id} style={{ fontSize: 13.5, color: theme.ink, display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-              <input type="checkbox" checked={aj.ids.includes(f.id)} onChange={() => cambiarFam(f.id)} /> {f.nombre}
-            </label>
-          ))}
-        </div>
         <div style={{ fontSize: 12.5, color: theme.inkSoft, lineHeight: 1.55 }}>
-          Para cada familia se compara el total con IVA de {anio} hasta hoy con el total completo de {anio - 1}; si lo supera, el {aj.pct} % de la diferencia es tu bonus. Las familias que no llegan no restan.
+          Para cada familia se compara el total con IVA de {anio} hasta hoy con el total completo de {anio - 1}; si lo supera, el {pct} % de la diferencia es tu bonus. Las familias que no llegan no restan.
           La cuota extra de bombeo y la recarga de bono GF no se cuentan. «Bolas y uso de prácticas» agrupa ambas subfamilias.
-          Los datos son los del último informe de Golf Manager importado; el día en curso entra cuando se importa.
+          Todo sale solo de Golfmanager, también las ventas de hoy. Lo único que se escribe a mano es el importe de socios procedentes de clases.
         </div>
       </Card>
     </div>
@@ -6890,6 +6869,20 @@ function VentasGCRView({ tenantId, esSuper = false, ventasProshop, ingresosAcade
   useEffect(() => {
     if (tenantId) cargar();
   }, [tenantId]);
+
+  // Después, en directo: cuando la lectura de Golfmanager guarda ventas nuevas, se ven (y cuentan en el Bonus) sin recargar.
+  const listo = !!datosE.gcr;
+  useEffect(() => {
+    if (!tenantId || !listo) return undefined;
+    const bajas = Object.keys(VG_ENTS).map((k) =>
+      onSnapshot(
+        collection(db, `clubes/${tenantId}/${VG_ENTS[k].col}`),
+        (snap) => setDatosE((x) => ({ ...x, [k]: snap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => a.id.localeCompare(b.id)) })),
+        (e) => console.warn("Ventas en directo:", k, e)
+      )
+    );
+    return () => bajas.forEach((b) => b());
+  }, [tenantId, listo]);
 
   const cambiarEnt = (e) => {
     setEnt(e);
