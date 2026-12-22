@@ -6158,35 +6158,38 @@ function bnCalcular(lineas, anio, ids) {
   return { corte, cm, cd, mesCorteComparable, filas, acum26: acum(anio).map((v, i) => (i + 1 <= cm ? v : null)), acum25: acum(anio - 1) };
 }
 
-/* Bonus por socios procedentes de clases: importe anual que se apunta a mano (ya es el 20 %, no se le
-   vuelve a aplicar porcentaje). Se guarda en la colección privada del superadmin (la de «Mi jornada»,
+/* Bonus por socios procedentes de clases: se apunta a mano el importe total del año y se
+   calcula el 20 % (BONUS_PORC). Se guarda en la colección privada del superadmin (la de «Mi jornada»,
    documento bonus-AÑO) y nunca en el código, porque el repositorio es público. */
 const bnDocSocios = (anio) => doc(db, "clubes", "ciudad-real", "jornada_superadmin", `bonus-${anio}`);
 
+// Total guardado. La primera versión guardaba ya el 20 % (campo sociosClases): se pasa a su total equivalente.
+const bnBaseSocios = (d) => Number(d.sociosClasesTotal ?? vgR2((d.sociosClases || 0) / BONUS_PORC)) || 0;
+
 function useBonusSocios(anio) {
-  const [estado, setEstado] = useState({ anio: null, importe: 0, error: "" });
+  const [estado, setEstado] = useState({ anio: null, base: 0, importe: 0, error: "" });
   useEffect(() => {
     if (!anio) return;
     return onSnapshot(
       bnDocSocios(anio),
-      (d) => setEstado({ anio, importe: Number((d.exists() && d.data().sociosClases) || 0), error: "" }),
-      (e) => setEstado({ anio, importe: 0, error: "No se pudo leer el bonus de socios procedentes de clases: " + (e && e.message ? e.message : "error") })
+      (d) => { const base = d.exists() ? bnBaseSocios(d.data()) : 0; setEstado({ anio, base, importe: vgR2(base * BONUS_PORC), error: "" }); },
+      (e) => setEstado({ anio, base: 0, importe: 0, error: "No se pudo leer el bonus de socios procedentes de clases: " + (e && e.message ? e.message : "error") })
     );
   }, [anio]);
-  return estado.anio === anio ? { ...estado, cargado: !estado.error } : { importe: 0, error: "", cargado: false };
+  return estado.anio === anio ? { ...estado, cargado: !estado.error } : { base: 0, importe: 0, error: "", cargado: false };
 }
 
 function BonusSociosCard({ anio, socios }) {
   const [texto, setTexto] = useState("");
   const [aviso, setAviso] = useState("");
   const [ocupado, setOcupado] = useState(false);
-  useEffect(() => { setTexto(socios.importe ? String(socios.importe) : ""); }, [socios.importe, anio]);
+  useEffect(() => { setTexto(socios.base ? String(socios.base) : ""); }, [socios.base, anio]);
   const valor = Number(texto || 0);
   const valido = Number.isFinite(valor) && valor >= 0;
   const guardar = async () => {
     setOcupado(true); setAviso("");
     try {
-      await setDoc(bnDocSocios(anio), { tipo: "bonus", anio, sociosClases: valor, actualizadoEn: Date.now() }, { merge: true });
+      await setDoc(bnDocSocios(anio), { tipo: "bonus", anio, sociosClasesTotal: valor, actualizadoEn: Date.now() }, { merge: true });
       setAviso("Guardado.");
     } catch (e) {
       setAviso("No se pudo guardar: " + (e && e.message ? e.message : "error"));
@@ -6196,15 +6199,16 @@ function BonusSociosCard({ anio, socios }) {
   return (
     <Card style={{ marginBottom: 16 }}>
       <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 4 }}>Socios procedentes de clases · {anio}</div>
-      <div style={{ fontSize: 12.5, color: theme.inkSoft, marginBottom: 10 }}>Escribe el total de tu 20 % de los socios que vienen de clases. Se suma tal cual a tu bonus.</div>
+      <div style={{ fontSize: 12.5, color: theme.inkSoft, marginBottom: 10 }}>Escribe el importe total de los socios que vienen de clases. La app calcula el {BONUS_PORC * 100} % y lo suma a tu bonus.</div>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-        <input type="number" min="0" step="0.01" value={texto} disabled={!socios.cargado} aria-label="Importe del bonus por socios procedentes de clases"
+        <input type="number" min="0" step="0.01" value={texto} disabled={!socios.cargado} aria-label="Importe total de socios procedentes de clases"
           onChange={(e) => { setTexto(e.target.value); setAviso(""); }}
           style={{ width: 130, padding: "8px 10px", border: `1px solid ${theme.border}`, borderRadius: 8, fontSize: 14 }} /> €
-        <button onClick={guardar} disabled={!socios.cargado || ocupado || !valido || valor === socios.importe}
-          style={{ background: theme.pine, color: "#fff", border: "none", borderRadius: 10, padding: "9px 16px", fontSize: 13.5, fontWeight: 600, cursor: "pointer", opacity: !socios.cargado || ocupado || !valido || valor === socios.importe ? 0.5 : 1 }}>
+        <button onClick={guardar} disabled={!socios.cargado || ocupado || !valido || valor === socios.base}
+          style={{ background: theme.pine, color: "#fff", border: "none", borderRadius: 10, padding: "9px 16px", fontSize: 13.5, fontWeight: 600, cursor: "pointer", opacity: !socios.cargado || ocupado || !valido || valor === socios.base ? 0.5 : 1 }}>
           {ocupado ? "Guardando…" : "Guardar"}
         </button>
+        {valido && <span style={{ fontSize: 14, fontWeight: 600, color: theme.pine }}>{BONUS_PORC * 100} % = {fmtEUR(vgR2(valor * BONUS_PORC))}</span>}
         {aviso && <span style={{ fontSize: 13, color: theme.inkSoft }}>{aviso}</span>}
       </div>
       {socios.error && <div style={{ fontSize: 13, color: theme.danger, marginTop: 8 }}>{socios.error}</div>}
@@ -6288,7 +6292,7 @@ function BonusView({ tenantId }) {
         y += 22;
       });
       if (socios.importe > 0) {
-        doc.text("Socios procedentes de clases (20 %)", cols[0], y);
+        doc.text(`Socios procedentes de clases (${BONUS_PORC * 100} % de ${e(socios.base)})`, cols[0], y);
         doc.text(e(socios.importe), cols[4] + 70, y, { align: "right" });
         y += 22;
       }
@@ -6400,7 +6404,7 @@ function BonusView({ tenantId }) {
                 ))}
                 {socios.importe > 0 && (
                   <tr>
-                    <td colSpan={5} style={{ ...td, textAlign: "left", fontWeight: 600, color: theme.ink }}>Socios procedentes de clases (20 %)</td>
+                    <td colSpan={5} style={{ ...td, textAlign: "left", fontWeight: 600, color: theme.ink }}>Socios procedentes de clases ({BONUS_PORC * 100} % de {fmtEUR(socios.base)})</td>
                     <td style={{ ...td, fontWeight: 700, color: theme.pine }}>{fmtEUR(socios.importe)}</td>
                   </tr>
                 )}
@@ -6563,7 +6567,7 @@ function BonusVentas({ flat, ent }) {
             ))}
             {socios.importe > 0 && (
               <tr>
-                <td colSpan={4} style={{ ...td, textAlign: "left" }}>Socios procedentes de clases (20 %)</td>
+                <td colSpan={4} style={{ ...td, textAlign: "left" }}>Socios procedentes de clases ({BONUS_PORC * 100} % de {fmtEUR(socios.base)})</td>
                 <td style={{ ...td, fontWeight: 700 }}>{fmtEUR(socios.importe)}</td>
                 <td colSpan={2} style={td}></td>
                 <td style={{ ...td, fontWeight: 700 }}>{fmtEUR(socios.importe)}</td><td style={td}></td>
