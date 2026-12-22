@@ -6,6 +6,8 @@ import { prepararFoto, abrirPdf, recortarTexto, fotoDePdf, leerTextoSinIA, aForm
 import { lineasDeProshop, lineasDeClases } from "./ventasApps";
 import { clasesYaCobradas, textoClaseCobrada } from "./clasesCobradas";
 import FacturasView from "./Facturas";
+import ProveedoresAuto from "./ProveedoresAuto";
+import { provParsear, provATransaccion, provConciliar, provCorreccion, provClave } from "./proveedores";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
 import {
   collection,
@@ -1683,152 +1685,7 @@ function TransaccionForm({ onClose, onSave, onSaveVarios, onUpdate, onUpdateVari
 /* ============================ IMPORTAR PROVEEDORES (Excel "Control de proveedores") ============================ */
 // Lee el Excel de facturas de proveedores y lo guarda como gastos del club (Transacciones), con proveedor, nº de factura y cuenta contable.
 // Es idempotente: cada factura tiene un identificador propio, así que volver a importar el Excel acumulado solo añade lo nuevo.
-const PROV_FAMILIAS = {
-  "INSTALACIONES": "Instalaciones", "SUMINISTROS": "Suministros", "COMPETICIONES": "Competiciones", "MAQUINARIA": "Maquinaria",
-  "ADMINISTRACION": "Administración", "MARKETING Y PUBLICIDAD": "Marketing y publicidad", "MANTENIMIENTO": "Mantenimiento",
-  "RRHH": "Recursos humanos", "LIMPIEZA E HIGIENE": "Limpieza e higiene", "GASTOS REPRESENTACION": "Gastos de representación",
-};
-const provLimpio = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
-const provNorm = (s) => normTx(provLimpio(s)).replace(/[º°.]/g, "").replace(/\s+/g, " ").trim();
-const provTitulo = (s) => { const t = provLimpio(s).toLowerCase(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ""; };
-
-function provHash(texto) {
-  let h1 = 0x811c9dc5, h2 = 0x9747b28c;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto.charCodeAt(i);
-    h1 ^= c; h1 = Math.imul(h1, 16777619) >>> 0;
-    h2 ^= c; h2 = Math.imul(h2, 2246822519) >>> 0;
-  }
-  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
-}
-
-function provImporte(v) {
-  if (typeof v === "number") return isFinite(v) ? v : null;
-  let s = String(v ?? "").replace(/[€\s]/g, "");
-  if (!s) return null;
-  if (s.includes(",") && s.includes(".")) s = s.replace(/\./g, "").replace(",", ".");
-  else if (s.includes(",")) s = s.replace(",", ".");
-  const n = parseFloat(s);
-  return isFinite(n) && /^-?\d+(\.\d+)?$/.test(s) ? n : null;
-}
-
-// Devuelve "AAAA-MM-DD" a partir de una fecha de Excel (Date) o de un texto dd-mm-aaaa / dd/mm/aaaa.
-function provFecha(v) {
-  if (v instanceof Date && !isNaN(v)) {
-    const comoUtc = v.getTime() - v.getTimezoneOffset() * 60000; // lo que se ve en la celda
-    const dia = new Date(Math.floor((comoUtc + 43200000) / 86400000) * 86400000);
-    return `${dia.getUTCFullYear()}-${String(dia.getUTCMonth() + 1).padStart(2, "0")}-${String(dia.getUTCDate()).padStart(2, "0")}`;
-  }
-  const m = String(v ?? "").trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-  if (!m) return null;
-  const d = Number(m[1]), mes = Number(m[2]);
-  if (mes < 1 || mes > 12 || d < 1 || d > 31) return null;
-  return `${m[3]}-${String(mes).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-}
-
-const provSugerirCuenta = (concepto, proveedor) => {
-  const t = normTx(`${concepto} ${proveedor}`);
-  if (/gasoleo|gasoil|combustible|diesel/.test(t)) return "62800002";
-  if (/extintor|prevencion|seguridad/.test(t)) return "62900005";
-  if (/vinilo|rotul|senal|publicidad|cartel/.test(t)) return "62700000";
-  if (/fito|herbicid|fungicid|semilla|abono|devolucion fac/.test(t)) return "62900010";
-  return "62900011";
-};
-
-// filas: matriz (hoja leída con header:1). Devuelve { filas:[...], hoja:{anio}, error? }
-function provParsear(filas) {
-  const idxCab = filas.findIndex((r) => r.some((c) => provNorm(c) === "fecha") && r.some((c) => provNorm(c) === "proveedor"));
-  if (idxCab < 0) return { error: "No encuentro la cabecera (FECHA, PROVEEDOR, IMPORTE…). ¿Es el Excel de control de proveedores?" };
-  const cab = filas[idxCab].map(provNorm);
-  const col = (...nombres) => cab.findIndex((h) => nombres.some((n) => h === n || h.startsWith(n)));
-  const c = {
-    fecha: col("fecha"), prov: col("proveedor"), conc: col("concepto"), imp: col("importe"),
-    sub: col("subfamilia"), fam: col("familia"), cta: col("n cuenta", "numero cuenta", "cuenta"), fac: col("n factura", "numero factura", "factura"),
-  };
-  if (c.fecha < 0 || c.prov < 0 || c.imp < 0) return { error: "Faltan columnas obligatorias (FECHA, PROVEEDOR, IMPORTE)." };
-  const items = [];
-  filas.slice(idxCab + 1).forEach((r, i) => {
-    const fecha = provFecha(r[c.fecha]);
-    const importe = provImporte(r[c.imp]);
-    const proveedor = provLimpio(r[c.prov]);
-    if (!fecha || importe === null || !proveedor) return;
-    const ctaCruda = c.cta >= 0 ? provLimpio(r[c.cta]) : "";
-    const cuenta = /^\d{8}$/.test(ctaCruda) ? ctaCruda : "";
-    items.push({
-      fila: idxCab + 2 + i, fecha, anio: Number(fecha.slice(0, 4)), proveedor,
-      concepto: c.conc >= 0 ? provLimpio(r[c.conc]) : "", importe: Math.round(importe * 100) / 100,
-      familia: c.fam >= 0 ? provLimpio(r[c.fam]) : "", subfamilia: c.sub >= 0 ? provLimpio(r[c.sub]) : "",
-      cuenta, factura: c.fac >= 0 ? provLimpio(r[c.fac]) : "",
-    });
-  });
-  if (!items.length) return { error: "No he encontrado facturas con fecha e importe válidos." };
-  // Año de la hoja = el año más frecuente
-  const cont = {};
-  items.forEach((x) => { cont[x.anio] = (cont[x.anio] || 0) + 1; });
-  const anioHoja = Number(Object.entries(cont).sort((a, b) => b[1] - a[1])[0][0]);
-  // Cuenta -> familia/subfamilia más habitual (para clasificar las filas sin cuenta cuando se les asigne una)
-  const mapaCuenta = {};
-  items.forEach((x) => {
-    if (!x.cuenta || !x.familia || x.familia === "#N/A") return;
-    const k = x.cuenta; const m = (mapaCuenta[k] = mapaCuenta[k] || {});
-    const fk = `${provNorm(x.familia)}|${provLimpio(x.subfamilia)}`; m[fk] = (m[fk] || 0) + 1;
-  });
-  const famDeCuenta = (cta) => {
-    const m = mapaCuenta[cta]; if (!m) return null;
-    const [fk] = Object.entries(m).sort((a, b) => b[1] - a[1])[0];
-    const [f, s] = fk.split("|"); return { familia: f.toUpperCase(), subfamilia: s };
-  };
-  // Duplicados y su identificador estable
-  const vistos = {}, vistosCompleto = {};
-  items.forEach((x) => {
-    const clave = `${x.fecha}|${provNorm(x.proveedor)}|${provNorm(x.factura)}|${x.importe.toFixed(2)}`;
-    vistos[clave] = (vistos[clave] || 0) + 1;
-    x.duplicadoDe = vistos[clave] > 1 ? vistos[clave] : 0; // 0 = primera aparición
-    const completa = `${clave}|${provNorm(x.concepto)}`;
-    vistosCompleto[completa] = (vistosCompleto[completa] || 0) + 1;
-    x.id = "prov-" + provHash(`${completa}|${vistosCompleto[completa]}`);
-    x.fueraAnio = x.anio !== anioHoja;
-    // Fecha posterior a hoy: casi siempre es día y mes cambiados (01-12-2026 en vez de 12-01-2026). Se propone la corregida.
-    const hoyIso = new Date().toISOString().slice(0, 10);
-    if (x.fecha > hoyIso) {
-      x.fechaOriginal = x.fecha;
-      const [yy, mm, dd] = x.fecha.split("-");
-      const cambiada = `${yy}-${dd}-${mm}`;
-      if (Number(dd) <= 12 && cambiada <= hoyIso) { x.fecha = cambiada; x.fechaSugerida = true; }
-      x.fechaFutura = true;
-    }
-    x.sinCuentaOriginal = !x.cuenta;
-    if (!x.cuenta) { x.cuenta = provSugerirCuenta(x.concepto, x.proveedor); x.cuentaSugerida = true; }
-    const fd = famDeCuenta(x.cuenta);
-    if (!x.familia || x.familia === "#N/A") { if (fd) { x.familia = fd.familia; x.subfamilia = fd.subfamilia; } else x.familia = ""; }
-    x.incluir = !x.duplicadoDe && !x.fueraAnio;
-  });
-  return { filas: items, anioHoja, mapaCuenta: Object.fromEntries(Object.keys(mapaCuenta).map((k) => [k, famDeCuenta(k)])) };
-}
-
-function provATransaccion(x, mapaCuenta) {
-  // si el usuario cambió la cuenta de una fila sin cuenta, se reclasifica según esa cuenta
-  let familia = x.familia, sub = x.subfamilia;
-  if (x.sinCuentaOriginal && mapaCuenta[x.cuenta]) { familia = mapaCuenta[x.cuenta].familia; sub = mapaCuenta[x.cuenta].subfamilia; }
-  const famKey = provLimpio(familia).toUpperCase();
-  return {
-    type: "expense",
-    category: PROV_FAMILIAS[famKey] || provTitulo(familia) || "Sin clasificar",
-    subcategory: provTitulo(sub),
-    description: x.concepto,
-    proveedor: x.proveedor,
-    amount: x.importe.toFixed(2),
-    date: new Date(x.fecha).toISOString(),
-    activity: "",
-    iva_type: "",
-    base_amount: null,
-    iva_amount: null,
-    irpf_deductible: "no",
-    origen: "proveedores",
-    cuenta: x.cuenta,
-    num_factura: x.factura || "",
-  };
-}
+const cuentasDeGasto = () => Object.keys(PYG_NOMBRES).filter((c) => /^6/.test(c)).sort().map((c) => [c, `${c} · ${PYG_NOMBRES[c]}`]);
 
 function ImportarProveedoresModal({ onClose, tenantId, transacciones }) {
   const [archivo, setArchivo] = useState("");
@@ -1840,11 +1697,8 @@ function ImportarProveedoresModal({ onClose, tenantId, transacciones }) {
   const [progreso, setProgreso] = useState(null);
   const [hecho, setHecho] = useState(null);
 
-  const cuentasGasto = useMemo(
-    () => Object.keys(PYG_NOMBRES).filter((c) => /^6/.test(c)).sort().map((c) => [c, `${c} · ${PYG_NOMBRES[c]}`]),
-    []
-  );
-  const existentes = useMemo(() => new Map(transacciones.map((t) => [t.id, t])), [transacciones]);
+  const cuentasGasto = useMemo(cuentasDeGasto, []);
+  const existentes = useMemo(() => new Map(transacciones.map((t) => [provClave(t), t])), [transacciones]);
 
   const leer = async (file) => {
     if (!file) return;
@@ -1872,7 +1726,15 @@ function ImportarProveedoresModal({ onClose, tenantId, transacciones }) {
 
   const aImportar = (items || []).filter((x) => x.incluir);
   const total = aImportar.reduce((s, x) => s + x.importe, 0);
+  // Una fila corregida en el Excel actualiza la factura que ya estaba, en lugar de añadir otra.
+  const { corregidas, posibles } = useMemo(() => {
+    const c = items ? provConciliar(items, transacciones.filter((t) => t.origen === "proveedores"), [anioHoja]) : { corregidas: [], posibles: [] };
+    return { corregidas: new Map(c.corregidas.map((k) => [k.fila.id, k.gasto])), posibles: c.posibles };
+  }, [items, transacciones, anioHoja]);
+  const corrige = (x) => (x.esOtra ? null : corregidas.get(x.id) || (x.corrigeA && transacciones.find((t) => t.id === x.corrigeA)) || null);
+  const sinDecidir = posibles.filter((p) => p.fila.incluir && !p.fila.corrigeA && !p.fila.esOtra).length;
   const estado = (x) => {
+    if (corrige(x)) return "cambiada";
     const e = existentes.get(x.id);
     if (!e) return "nueva";
     const t = provATransaccion(x, mapaCuenta);
@@ -1893,10 +1755,14 @@ function ImportarProveedoresModal({ onClose, tenantId, transacciones }) {
       for (let i = 0; i < lista.length; i += 20) {
         const lote = lista.slice(i, i + 20);
         await Promise.all(lote.map((x) => {
-          const datos = provATransaccion(x, mapaCuenta);
-          const nueva = !existentes.has(x.id);
+          const previa = corrige(x);
+          const datos = previa ? provCorreccion(x, previa, mapaCuenta) : provATransaccion(x, mapaCuenta);
+          const actual = previa || existentes.get(x.id);
+          const nueva = !actual;
+          const ocupado = nueva && transacciones.some((t) => t.id === x.id); // el id lo usa otra factura que se corrigió después
+          if (ocupado) datos.excel_id = x.id;
           return setDoc(
-            doc(db, `clubes/${tenantId}/finanzas_transacciones`, x.id),
+            doc(db, `clubes/${tenantId}/finanzas_transacciones`, actual ? actual.id : ocupado ? `${x.id}-b` : x.id),
             nueva ? { ...datos, entidad: "club", created_at: serverTimestamp() } : datos,
             { merge: true }
           );
@@ -1961,6 +1827,21 @@ function ImportarProveedoresModal({ onClose, tenantId, transacciones }) {
               ))}
             </div>
 
+            {bloque("¿Corrección o factura nueva?", "Se parecen a una factura ya guardada que ya no está igual en el Excel. Elige qué es cada una.",
+              posibles.map(({ fila: x, gastos }) => (
+                <tr key={x.id}>
+                  <td style={td}>{x.fecha}</td><td style={td}>{x.proveedor}<div style={{ color: theme.inkSoft }}>{x.concepto} {x.factura}</div></td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{fmtEUR(x.importe)}</td>
+                  <td style={td}>
+                    <select value={x.esOtra ? "otra" : x.corrigeA || ""} onChange={(e) => cambiar(x.id, { esOtra: e.target.value === "otra", corrigeA: e.target.value === "otra" ? "" : e.target.value })} style={{ padding: "4px 6px", borderRadius: 6, border: `1px solid ${theme.border}`, fontSize: 12, maxWidth: 260 }}>
+                      <option value="">Elige…</option>
+                      {gastos.map((g) => <option key={g.id} value={g.id}>Corrige: {fmtDate(g.date)} · {fmtEUR(g.amount)} · {g.description}</option>)}
+                      <option value="otra">Es otra factura</option>
+                    </select>
+                  </td>
+                </tr>
+              )))}
+
             {bloque("Posibles duplicados", "Mismo proveedor, nº de factura, importe y fecha. Por defecto solo se importa la primera; marca la casilla si es una factura distinta.",
               dups.map((x) => (
                 <tr key={x.id}>
@@ -2009,9 +1890,10 @@ function ImportarProveedoresModal({ onClose, tenantId, transacciones }) {
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 14 }}>
               {progreso && <span style={{ fontSize: 13, color: theme.inkSoft }}>Guardando {progreso.hechos} de {progreso.total}…</span>}
+              {sinDecidir > 0 && <span style={{ fontSize: 13, color: theme.warn }}>Falta elegir {sinDecidir} en «¿Corrección o factura nueva?»</span>}
               <button onClick={() => { setItems(null); setArchivo(""); }} disabled={!!progreso} style={{ background: "#fff", border: `1px solid ${theme.border}`, borderRadius: 8, padding: "9px 14px", fontWeight: 600, cursor: "pointer", color: theme.inkSoft }}>Otro archivo</button>
-              <button onClick={importar} disabled={!!progreso || aImportar.length === 0 || resumen.nueva + resumen.cambiada === 0}
-                style={{ background: theme.accent, color: "#fff", border: "none", borderRadius: 8, padding: "9px 16px", fontWeight: 600, cursor: "pointer", opacity: progreso || resumen.nueva + resumen.cambiada === 0 ? 0.5 : 1 }}>
+              <button onClick={importar} disabled={!!progreso || sinDecidir > 0 || aImportar.length === 0 || resumen.nueva + resumen.cambiada === 0}
+                style={{ background: theme.accent, color: "#fff", border: "none", borderRadius: 8, padding: "9px 16px", fontWeight: 600, cursor: "pointer", opacity: progreso || sinDecidir > 0 || resumen.nueva + resumen.cambiada === 0 ? 0.5 : 1 }}>
                 Importar {resumen.nueva + resumen.cambiada} facturas
               </button>
             </div>
@@ -2152,6 +2034,7 @@ function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, on
               <Upload size={16} /> Importar proveedores
             </button>
           )}
+          {entidad === "club" && <ProveedoresAuto theme={theme} fmtEUR={fmtEUR} cuentas={cuentasDeGasto()} />}
           {entidad === "jmcf" && (
             <button
               onClick={cargarMiNomina2026}
