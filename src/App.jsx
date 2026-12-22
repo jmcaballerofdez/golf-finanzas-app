@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { MiJornadaVista } from "./miJornada.jsx";
 import { db, auth, storage, leerTicketIA, actualizarVentasAhora } from "./firebase";
 import { pdfVentas } from "./pdfVentas";
+import { lineasDeProshop, lineasDeClases } from "./ventasApps";
 import { clasesYaCobradas, textoClaseCobrada } from "./clasesCobradas";
 import FacturasView from "./Facturas";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
@@ -6726,8 +6727,9 @@ function LimpiarClub({ tenantId, meses, alTerminar }) {
   );
 }
 
-function VentasGCRView({ tenantId, esSuper = false }) {
+function VentasGCRView({ tenantId, esSuper = false, ventasProshop, ingresosAcademia }) {
   const [datosE, setDatosE] = useState({ gcr: null, jmcf: null }); // meses de cada entidad; null = aún sin cargar
+  const [productosApp, setProductosApp] = useState([]); // catálogo del Proshop, para saber la categoría de cada venta
   const [ent, setEnt] = useState("gcr"); // gcr | jmcf (nunca juntas)
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState("");
@@ -6771,6 +6773,10 @@ function VentasGCRView({ tenantId, esSuper = false }) {
       }
     }
     setDatosE(res);
+    try {
+      const snap = await getDocs(collection(db, `clubes/${tenantId}/proshop_productos`));
+      setProductosApp(snap.docs.map((d) => ({ id: d.id, categoria: d.data().categoria })));
+    } catch (e) { console.warn("Categorías del Proshop:", e); } // sin esto solo salen «Sin categoría»
     if (fallos.length) setError("No se pudo leer parte del histórico (" + fallos.join(" · ") + ").");
     setCargando(false);
   };
@@ -6875,11 +6881,17 @@ function VentasGCRView({ tenantId, esSuper = false }) {
   }, [mesesVista]);
 
   // ------------------------------ Datos base del informe ------------------------------
+  // En JMCF, además del TPV, lo que se registra en las apps Proshop y Academia (se lee en vivo, no se guarda aquí).
+  const lineasApps = useMemo(
+    () => (ent === "jmcf" ? [...lineasDeProshop(ventasProshop, productosApp), ...lineasDeClases(ingresosAcademia)] : []),
+    [ent, ventasProshop, productosApp, ingresosAcademia]
+  );
   const flat = useMemo(() => {
     const out = [];
     (mesesVista || []).forEach((m) => m.lineas.forEach((l) => out.push({ ...l, ym: m.id })));
+    if (mesesVista) lineasApps.forEach((l) => out.push({ ...l, ym: l.d.slice(0, 7) }));
     return out;
-  }, [mesesVista]);
+  }, [mesesVista, lineasApps]);
   const [minF, maxF] = useMemo(() => {
     if (!flat.length) return ["", ""];
     let mn = flat[0].d, mx = flat[0].d;
@@ -7024,7 +7036,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
         <>
           <div style={{ background: theme.accentSoft, color: theme.ink, padding: "10px 14px", borderRadius: 10, fontSize: 13, marginBottom: 16 }}>
             {ent === "gcr" && 'Golf Ciudad Real: Restauración no aparece desde 2024. Los importes llevan IVA incluido en "Total". Pro Shop y Academia Pro están en JMCF.'}
-            {ent === "jmcf" && 'JMCF (actividad propia): Pro Shop y clases de Academia. Los importes llevan IVA incluido en "Total"; las líneas de «Recarga bono Proshop» pueden salir en negativo.'}
+            {ent === "jmcf" && 'JMCF (actividad propia): Pro Shop y clases, sumando el TPV y lo que registras en las apps Proshop y Academia. Los importes llevan IVA incluido en "Total"; las líneas de «Recarga bono Proshop» pueden salir en negativo.'}
           </div>
 
           {/* ---------------- Filtros comunes a todas las pestañas ---------------- */}
@@ -7425,6 +7437,11 @@ function VentasGCRView({ tenantId, esSuper = false }) {
             <div style={{ fontWeight: 700, color: theme.ink, marginBottom: 12 }}>
               Lo que hay guardado ahora · {VG_ENTS[ent].nombre}
             </div>
+            {ent === "jmcf" && lineasApps.length > 0 && (
+              <div style={{ color: theme.inkSoft, fontSize: 13, marginBottom: 10 }}>
+                Esto es lo del TPV. Aparte, y siempre al día, se suman <b>{fmtEUR(vgR2(lineasApps.filter((l) => l.app === "proshop").reduce((x, l) => x + l.t, 0)))}</b> de ventas de la app Proshop y <b>{fmtEUR(vgR2(lineasApps.filter((l) => l.app === "academia").reduce((x, l) => x + l.t, 0)))}</b> de clases y cursos.
+              </div>
+            )}
             {cargando && <div style={{ color: theme.inkSoft }}>Leyendo…</div>}
             {!cargando && mesesVista && mesesVista.length === 0 && (
               <div style={{ color: theme.inkSoft }}>Todavía no hay ventas importadas.</div>
@@ -7844,7 +7861,7 @@ function App() {
         {active === "informes" && (
           <InformesView transacciones={transaccionesVista} ventasProshop={ventasProshopVista} tenantId={tenantId} entidad={entidad} />
         )}
-        {active === "ventas_gcr" && <VentasGCRView tenantId={tenantId} esSuper={role === "superadmin"} />}
+        {active === "ventas_gcr" && <VentasGCRView tenantId={tenantId} esSuper={role === "superadmin"} ventasProshop={ventasProshop} ingresosAcademia={ingresosAcademia} />}
         {active === "pyg" && <PygView entidad={entidad} transacciones={transaccionesVista} />}
         {active === "gestoria" && <GestoriaView transacciones={transaccionesVista} entidad={entidad} />}
         {active === "presupuestos" && (
