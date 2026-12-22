@@ -659,6 +659,8 @@ function ModalCategorias({ categorias, onClose, onGuardar }) {
 /* ------------------------------------- Resumen (dashboard) ------------------------------------- */
 
 // Ventas del Excel (colección ventas_gcr / ventas_jmcf) para el Resumen: se leen solo los meses que hacen falta.
+// PRO SHOP y clases Pro son de JMCF. En ventas_gcr quedan líneas antiguas de cuando venían en el mismo Excel: no se borran, pero no cuentan como ventas del club.
+const xlEsDeJmcf = (l) => /^pro ?shop/.test(vgNorm(l.f).trim()) || /^clases pro/.test(vgNorm(l.s).trim());
 const xlTitulo = (s) => String(s || "Sin familia").toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 
 function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ventasProshop: ventasProshopProp, categorias, onGuardarCategorias, tenantId, ventasEnt, negocio }) {
@@ -703,7 +705,8 @@ function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ve
             xlCache.current[clave] = null; // sin permiso o sin datos: el resumen sigue con lo que hay
           }
         }
-        const ls = xlCache.current[clave];
+        const guardadas = xlCache.current[clave];
+        const ls = guardadas && ventasEnt === "gcr" ? guardadas.filter((l) => !xlEsDeJmcf(l)) : guardadas;
         if (ls && ls.length) {
           ls.forEach((l) => lineas.push({ date: `${l.d}T12:00:00`, d: l.d, total: Number(l.t || 0), category: xlTitulo(l.f), negocio: /academia/i.test(String(l.f || "")) ? "academia" : "proshop" }));
           // Una línea mensual (m:1) cubre el mes entero; una diaria, hasta su día.
@@ -6685,8 +6688,9 @@ function VentasGCRView({ tenantId, esSuper = false }) {
     setResultado("");
     setActualizando(true);
     try {
-      await actualizarVentasAhora();
+      const r = await actualizarVentasAhora();
       await cargar();
+      if (r?.data?.jmcf?.error) setError("Las ventas del club están al día, pero las de JMCF no se han podido actualizar: " + r.data.jmcf.error);
       setResultado("Ventas actualizadas desde Golfmanager.");
     } catch (e) {
       setError("No se pudo actualizar ahora: " + (e && e.message ? e.message : "error desconocido") + ". Las ventas guardadas no se han tocado. Prueba otra vez en unos minutos.");
@@ -6764,7 +6768,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
       (arr || []).forEach((m) =>
         (m.lineas || []).forEach((l) => out.push(sufijo ? { ...l, f: `${l.f} (${sufijo})`, ym: m.id } : { ...l, ym: m.id }))
       );
-    if (ent === "gcr" || ent === "ambas") sumar(datosE.gcr, "");
+    if (ent === "gcr" || ent === "ambas") sumar((datosE.gcr || []).map((m) => ({ ...m, lineas: (m.lineas || []).filter((l) => !xlEsDeJmcf(l)) })), "");
     if (ent === "jmcf") sumar(datosE.jmcf, "");
     if (ent === "ambas") sumar(datosE.jmcf, "JMCF");
     return out;
@@ -6896,7 +6900,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
         {[["gcr", "Golf Ciudad Real"], ["jmcf", "JMCF · Pro Shop y Academia"], ["ambas", "Ambas"]].map(([id, nombre]) => (
           <button key={id} onClick={() => cambiarEnt(id)} style={chip(ent === id)}>{nombre}</button>
         ))}
-        {ent === "gcr" && (
+        {ent !== "ambas" && (
           <button onClick={actualizarAhora} disabled={actualizando || cargando} style={{ ...boton(!actualizando && !cargando), marginLeft: "auto", padding: "6px 14px", fontSize: 13 }}>
             {actualizando ? "Actualizando…" : "↻ Actualizar ahora"}
           </button>
