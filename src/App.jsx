@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { MiJornadaVista } from "./miJornada.jsx";
 import { db, auth, storage, leerTicketIA, actualizarVentasAhora } from "./firebase";
 import { pdfVentas } from "./pdfVentas";
+import { clasesYaCobradas, textoClaseCobrada } from "./clasesCobradas";
 import FacturasView from "./Facturas";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
 import {
@@ -1255,7 +1256,7 @@ function descargarPlantilla() {
   URL.revokeObjectURL(url);
 }
 
-function ImportarExcelModal({ onClose, onAdd, categorias }) {
+function ImportarExcelModal({ onClose, onAdd, categorias, clasesCobradas }) {
   const [filas, setFilas] = useState(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState("");
@@ -1291,6 +1292,8 @@ function ImportarExcelModal({ onClose, onAdd, categorias }) {
   const seleccionadas = (filas || []).filter((f) => f.incluir);
 
   const importar = async () => {
+    const repes = seleccionadas.filter((f) => clasesCobradas(f).length > 0);
+    if (repes.length > 0 && !window.confirm(`⚠️ ${repes.length === 1 ? "Una fila parece una clase ya cobrada" : `${repes.length} filas parecen clases ya cobradas`} en Academia o Proshop:\n\n${repes.slice(0, 8).map((f) => `· ${f.date} · ${f.description || f.category} · ${fmtEUR(f.amount)}`).join("\n")}${repes.length > 8 ? "\n· …" : ""}\n\nSi las importas se contarán dos veces. Para quitarlas, pulsa Cancelar y desmárcalas.\n\n¿Importar todo igualmente?`)) return;
     setImportando(true); setProgreso(0);
     for (let i = 0; i < seleccionadas.length; i++) {
       const f = seleccionadas[i];
@@ -2107,7 +2110,13 @@ const NOMINAS_JOSE_2026 = [
   { m: 10, dia: 31, bruto: 2702.35, liquido: 2100.00, anticipo: 0 },
 ];
 
-function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, onActualizarVarios, categorias, tenantId, entidad, negocio, onCambiarDestino, onCambiarPago, onBorrar }) {
+function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, onActualizarVarios, categorias, tenantId, entidad, negocio, onCambiarDestino, onCambiarPago, onBorrar, ingresosAcademia }) {
+  // Las clases cobradas en Academia y Proshop ya llegan solas: se avisa antes de apuntar otra vez el mismo cobro.
+  const clasesCobradas = (t) => clasesYaCobradas({ ...t, entidad: t.entidad || entidad, negocio: t.negocio || (entidad === "jmcf" ? negocio : null) }, ingresosAcademia);
+  const seguirAunqueEste = (datas) => {
+    const repes = [...new Set(datas.flatMap(clasesCobradas))];
+    return repes.length === 0 || window.confirm(`⚠️ Esta clase parece que ya está cobrada:\n\n${repes.slice(0, 6).map(textoClaseCobrada).join("\n")}\n\nYa cuenta en Finanzas. Si la guardas, se contará dos veces.\n\n¿Guardar igualmente?`);
+  };
   const [showForm, setShowForm] = useState(false);
   const [txEditando, setTxEditando] = useState(null);
   const [showScan, setShowScan] = useState(false);
@@ -2405,6 +2414,7 @@ function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, on
           onClose={() => setShowImportar(false)}
           onAdd={onAdd}
           categorias={categorias}
+          clasesCobradas={clasesCobradas}
         />
       )}
 
@@ -2416,21 +2426,25 @@ function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, on
           categorias={categorias}
           onClose={() => { setShowForm(false); setDatosDetectados(null); setTxEditando(null); }}
           onSave={(data) => {
+            if (!seguirAunqueEste([data])) return;
             onAdd(data);
             setShowForm(false);
             setDatosDetectados(null);
           }}
           onSaveVarios={(datas) => {
+            if (!seguirAunqueEste(datas)) return;
             onAddVarios && onAddVarios(datas);
             setShowForm(false);
             setDatosDetectados(null);
           }}
           onUpdate={(id, data) => {
+            if (txEditando?.origen !== "factura" && !seguirAunqueEste([{ ...txEditando, ...data }])) return;
             onActualizar && onActualizar(id, data);
             setShowForm(false);
             setTxEditando(null);
           }}
           onUpdateVarios={(id, datas) => {
+            if (!seguirAunqueEste(datas)) return;
             onActualizarVarios && onActualizarVarios(txEditando, datas);
             setShowForm(false);
             setTxEditando(null);
@@ -7825,7 +7839,7 @@ function App() {
           />
         )}
         {active === "transacciones" && (
-          <TransaccionesView transacciones={transaccionesVista} onAdd={handleAddTransaccion} onAddVarios={handleAddVarios} onActualizar={handleActualizarTransaccion} onActualizarVarios={handleActualizarVarios} categorias={categorias || CATEGORIAS_DEFECTO} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} onCambiarDestino={handleCambiarDestino} onCambiarPago={handleCambiarPago} onBorrar={handleBorrarTransaccion} />
+          <TransaccionesView transacciones={transaccionesVista} onAdd={handleAddTransaccion} onAddVarios={handleAddVarios} onActualizar={handleActualizarTransaccion} onActualizarVarios={handleActualizarVarios} categorias={categorias || CATEGORIAS_DEFECTO} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} onCambiarDestino={handleCambiarDestino} onCambiarPago={handleCambiarPago} onBorrar={handleBorrarTransaccion} ingresosAcademia={ingresosAcademia} />
         )}
         {active === "informes" && (
           <InformesView transacciones={transaccionesVista} ventasProshop={ventasProshopVista} tenantId={tenantId} entidad={entidad} />
