@@ -7790,7 +7790,7 @@ function App() {
         {active === "mi_tareas" && role === "superadmin" && <MisTareasVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
         {active === "mi_jornada" && role === "superadmin" && <div style={{ background: "#F7F8F9", borderRadius: 16, padding: 16 }}><MiJornadaVista db={db} app="Finanzas" /></div>}
         {active === "bonus" && role === "superadmin" && <BonusView tenantId={tenantId} />}
-        {active === "facturas" && role === "superadmin" && <FacturasView db={db} tenantId={tenantId} economias={DESTINOS} />}
+        {active === "facturas" && role === "superadmin" && <FacturasView db={db} tenantId={tenantId} economias={DESTINOS} ingresosAcademia={ingresosAcademia} transacciones={transacciones} />}
         {active === "diario" && role === "superadmin" && <DiarioVista db={db} F={MI_AGENDA_F} area="Finanzas" ink={theme.ink} soft={theme.inkSoft} />}
         {active === "mi_agenda" && role === "superadmin" && <MiAgendaVista db={db} F={MI_AGENDA_F} ink={theme.ink} soft={theme.inkSoft} />}
         {["resumen", "transacciones", "informes", "gestoria", "pyg", "presupuestos", "metas"].includes(active) && (

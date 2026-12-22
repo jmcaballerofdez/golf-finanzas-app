@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { cobrosParaFactura, basePorIngresar } from "./clasesCobradas";
 import {
   collection,
   doc,
@@ -416,7 +417,7 @@ function aplicarSerie(f, serie, economias) {
   };
 }
 
-function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, onClose, onGuardarBorrador, onEmitir, onAbrirFiscal }) {
+function FacturaForm({ inicial, ingresosAcademia, facturas, economias, clientesPrevios, fiscal, seriesCfg, onClose, onGuardarBorrador, onEmitir, onAbrirFiscal }) {
   const [f, setF] = useState(() => {
     const serie = serieDe(inicial);
     const fechaExpedicion = inicial?.fechaExpedicion || hoyISO();
@@ -427,6 +428,7 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
       economia: SERIES_DEF[serie].economia || "",
       formaPago: "Transferencia",
       observaciones: "",
+      clasesCobradas: [],
       ...inicial,
       vencimiento: inicial?.vencimiento || fechaExpedicion,
       retencion: { aplicar: false, porcentaje: RETENCION_DEFECTO, ...(inicial?.retencion || {}) },
@@ -446,9 +448,21 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
     return base;
   });
   const [ocupado, setOcupado] = useState(false);
+  const [buscaClase, setBuscaClase] = useState("");
   const def = SERIES_DEF[f.serie];
   const seriesPosibles = seriesDelAnio(anioDeFecha(f.fechaExpedicion));
   const calc = useMemo(() => calcularFactura(f.lineas, f.retencion), [f.lineas, f.retencion]);
+  // Cobros de Academia y Proshop que esta factura puede cubrir (ya cuentan como ingreso).
+  const totalConIVA = r2(calc.base + calc.cuota);
+  const cobros = useMemo(() => (f.economia === "academia" ? cobrosParaFactura(f, totalConIVA, ingresosAcademia, facturas) : []), [f, totalConIVA, ingresosAcademia, facturas]);
+  const marcadas = cobros.filter((c) => f.clasesCobradas.some((x) => x.id === c.id));
+  const cobrado = r2(marcadas.reduce((t, c) => t + c.importe, 0));
+  const porIngresar = basePorIngresar(calc.base, totalConIVA, marcadas);
+  const sinTildes = (t) => String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const visibles = buscaClase.trim()
+    ? cobros.filter((c) => sinTildes(c.concepto).includes(sinTildes(buscaClase.trim()))).slice(0, 30)
+    : cobros.filter((c) => c.sugerido || marcadas.includes(c));
+  const marcarClase = (c) => setF({ ...f, clasesCobradas: marcadas.includes(c) ? f.clasesCobradas.filter((x) => x.id !== c.id) : [...f.clasesCobradas, c] });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const setSerie = (e) => setF(aplicarSerie(f, e.target.value, economias));
   // Si el vencimiento coincidía con la fecha de expedición, se mueve con ella.
@@ -492,6 +506,7 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
     lugarPrestacion: String(f.lugarPrestacion || "").trim(),
     formaPago: f.formaPago,
     observaciones: String(f.observaciones || "").trim(),
+    clasesCobradas: marcadas.map(({ id, concepto, fecha, importe }) => ({ id, concepto, fecha, importe })),
   });
   const bloqueoFiscal = faltaFiscal(fiscal);
 
@@ -506,7 +521,9 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
     if (!d.lineas.length || d.lineas.some((l) => !l.concepto || !(l.cantidad > 0))) return window.alert("Cada línea necesita concepto y una cantidad mayor que 0.");
     if (!(calc.base > 0)) return window.alert("La base imponible de la factura debe ser mayor que 0.");
     if (d.retencion.aplicar && !(d.retencion.porcentaje > 0)) return window.alert("Pon el porcentaje de retención IRPF.");
-    if (!window.confirm(`¿Emitir la factura a «${d.cliente.nombre}» por ${eur(calc.total)} (total a pagar)?\n\nSe le asignará el siguiente número de la serie ${d.serie} de ${anioDeFecha(d.fechaExpedicion)} y se creará el ingreso en Finanzas por la base imponible (${eur(calc.base)}). Una vez emitida no se puede borrar, solo anular.`)) return;
+    const sinMarcar = cobros.filter((c) => c.sugerido && !marcadas.includes(c));
+    if (!marcadas.length && sinMarcar.length && !window.confirm(`⚠️ Parece que esto ya está cobrado:\n\n${sinMarcar.slice(0, 6).map((c) => `· ${c.concepto}: ${eur(c.importe)}, cobrado el ${fFecha(c.fecha)}`).join("\n")}\n\nSi es lo mismo, pulsa Cancelar y márcalo en «Clases ya cobradas», o se contará dos veces.\n\n¿Seguir sin marcarlo?`)) return;
+    if (!window.confirm(`¿Emitir la factura a «${d.cliente.nombre}» por ${eur(calc.total)} (total a pagar)?\n\nSe le asignará el siguiente número de la serie ${d.serie} de ${anioDeFecha(d.fechaExpedicion)}.\n\n${porIngresar <= 0 ? "No se creará ningún ingreso: las clases marcadas ya están cobradas y cuentan en Finanzas." : `Se creará en Finanzas un ingreso de ${eur(porIngresar)} (sin IVA)${marcadas.length ? ", lo que falta por cobrar" : ""}.`}\n\nUna vez emitida no se puede borrar, solo anular.`)) return;
     setOcupado(true);
     try {
       await onEmitir(d);
@@ -583,6 +600,30 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
       })}
       <button style={btn(false)} onClick={() => setF({ ...f, lineas: [...f.lineas, lineaVacia(def.iva)] })}>+ Añadir línea</button>
 
+      {f.economia === "academia" && (
+        <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: 12, marginTop: 16 }}>
+          <div style={{ fontWeight: 700, color: C.ink }}>Clases ya cobradas</div>
+          <div style={{ fontSize: 12, color: C.soft, margin: "2px 0 8px" }}>Marca los cobros de Academia o Proshop que corresponden a esta factura: ya cuentan como ingreso y no se sumarán otra vez.</div>
+          <input style={inp} value={buscaClase} onChange={(e) => setBuscaClase(e.target.value)} placeholder="Buscar por alumno o clase" />
+          <div style={{ maxHeight: 180, overflowY: "auto", marginTop: 6 }}>
+            {visibles.map((c) => (
+              <label key={c.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", fontSize: 13, color: C.ink, cursor: "pointer" }}>
+                <input type="checkbox" checked={marcadas.includes(c)} onChange={() => marcarClase(c)} />
+                <span style={{ flex: 1 }}>{c.concepto} <span style={{ color: C.soft }}>· cobrado el {fFecha(c.fecha)}</span></span>
+                <b>{eur(c.importe)}</b>
+              </label>
+            ))}
+            {!visibles.length && <div style={{ fontSize: 12, color: C.soft, paddingTop: 4 }}>{buscaClase.trim() ? "No hay cobros con ese nombre." : "No hay cobros que coincidan con el cliente o el importe. Búscalo por el alumno."}</div>}
+          </div>
+          {marcadas.length > 0 && (
+            <div style={{ fontSize: 13, marginTop: 8, color: C.ink }}>
+              Ya cobrado: <b>{eur(cobrado)}</b> de {eur(totalConIVA)} (IVA incluido). {porIngresar > 0 ? <>Se apuntará solo lo que falta: <b>{eur(porIngresar)}</b> sin IVA.</> : <b>No se sumará ningún ingreso.</b>}
+              {cobrado > totalConIVA + 0.02 && <div style={{ color: C.danger, fontWeight: 600 }}>Lo marcado suma más que la factura: revísalo.</div>}
+            </div>
+          )}
+        </div>
+      )}
+
       <div style={{ display: "flex", justifyContent: "space-between", gap: 20, marginTop: 18, flexWrap: "wrap" }}>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, minWidth: 320, alignContent: "start" }}>
           <label style={lbl}>Forma de pago
@@ -651,7 +692,7 @@ function FacturaForm({ inicial, economias, clientesPrevios, fiscal, seriesCfg, o
 }
 
 /* ------------------------------ Vista principal ------------------------------ */
-export default function FacturasView({ db, tenantId, economias }) {
+export default function FacturasView({ db, tenantId, economias, ingresosAcademia, transacciones }) {
   const base = `clubes/${tenantId}`;
   const [facturas, setFacturas] = useState([]);
   const [fiscal, setFiscal] = useState(null);
@@ -740,6 +781,18 @@ export default function FacturasView({ db, tenantId, economias }) {
     };
   }, [lista]);
 
+  // Facturas de Academia ya emitidas cuyo ingreso podría estar repetido (solo aviso: no se toca nada).
+  const porRevisar = useMemo(() => {
+    const ids = new Set((transacciones || []).map((t) => t.id));
+    return facturas
+      .filter((f) => f.estado === "emitida" && f.economia === "academia" && !(f.clasesCobradas || []).length && ids.has(`factura-${f.id}`))
+      .map((f) => {
+        const c = calcularFactura(f.lineas, f.retencion);
+        return { f, cobros: cobrosParaFactura(f, r2(c.base + c.cuota), ingresosAcademia, facturas).filter((x) => x.sugerido) };
+      })
+      .filter((x) => x.cobros.length);
+  }, [facturas, transacciones, ingresosAcademia]);
+
   /* ---------- Acciones ---------- */
   const leerContador = async (serie, anioC) => {
     const s = await getDoc(doc(db, `${base}/finanzas_config`, `contador-${serie}-${anioC}`));
@@ -783,6 +836,11 @@ export default function FacturasView({ db, tenantId, economias }) {
     // 3) Ingreso en Finanzas por la BASE imponible, en la economía elegida (id fijo: no se duplica).
     const c = calcularFactura(datos.lineas, datos.retencion);
     const eco = datos.economia;
+    const baseIngreso = eco === "academia" ? basePorIngresar(c.base, r2(c.base + c.cuota), datos.clasesCobradas) : c.base;
+    if (baseIngreso <= 0) {
+      window.alert(`Factura ${numero} emitida.\n\nNo se ha sumado ningún ingreso: esas clases ya estaban cobradas.`);
+      return;
+    }
     const categoria = eco === "academia" ? "Clases" : eco === "proshop" ? "Proshop" : eco === "piso" ? "Alquiler de larga duración" : "Otros ingresos";
     try {
       await setDoc(doc(db, `${base}/finanzas_transacciones`, `factura-${facId}`), {
@@ -792,7 +850,7 @@ export default function FacturasView({ db, tenantId, economias }) {
         proveedor: "",
         description: `Factura ${numero} · ${datos.cliente.nombre}`,
         activity: eco === "academia" ? "Academia" : eco === "proshop" ? "Pro Shop" : eco === "piso" ? "Piso de Burgos" : "",
-        amount: c.base.toFixed(2),
+        amount: baseIngreso.toFixed(2),
         base_amount: null,
         iva_amount: null,
         iva_type: "",
@@ -825,6 +883,10 @@ export default function FacturasView({ db, tenantId, economias }) {
       await updateDoc(doc(db, `${base}/finanzas_facturas`, f.id), { estado: "anulada", anuladaEn: serverTimestamp() });
     } catch (e) {
       return window.alert("No se ha podido anular: " + (e?.message || e));
+    }
+    if (f.economia === "academia" && (f.clasesCobradas || []).length) {
+      const c = calcularFactura(f.lineas, f.retencion);
+      if (basePorIngresar(c.base, r2(c.base + c.cuota), f.clasesCobradas) <= 0) return; // no creó ingreso
     }
     if (window.confirm(`¿Quitar también de Finanzas el ingreso de la factura ${f.numero}?`)) {
       try {
@@ -882,6 +944,18 @@ export default function FacturasView({ db, tenantId, economias }) {
       </div>
 
       {error && <div style={{ background: C.dangerBg, color: C.danger, padding: "10px 12px", borderRadius: 8, fontSize: 13, marginBottom: 12 }}>{error}</div>}
+      {porRevisar.length > 0 && (
+        <details style={{ background: "#FFF6E0", color: "#7A5A12", padding: "10px 12px", borderRadius: 8, fontSize: 13, marginBottom: 12 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 700 }}>{porRevisar.length === 1 ? "Una factura de Academia podría estar contada dos veces" : `${porRevisar.length} facturas de Academia podrían estar contadas dos veces`}</summary>
+          {porRevisar.map(({ f, cobros }) => (
+            <div key={f.id} style={{ marginTop: 8 }}>
+              <b>{f.numero}</b> · {f.cliente?.nombre} · {fFecha(f.fechaExpedicion)}
+              {cobros.slice(0, 5).map((c) => <div key={c.id} style={{ paddingLeft: 12 }}>· {c.concepto}: {eur(c.importe)}, cobrado el {fFecha(c.fecha)}</div>)}
+            </div>
+          ))}
+          <div style={{ marginTop: 8 }}>Si es lo mismo, borra en Transacciones el ingreso «Factura…». La factura no cambia.</div>
+        </details>
+      )}
       {fiscal && faltaFiscal(fiscal) && (
         <div style={{ background: C.dangerBg, color: C.danger, padding: "10px 12px", borderRadius: 8, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
           Faltan el NIF o la dirección en los datos fiscales: no se pueden emitir facturas hasta completarlos.{" "}
@@ -965,6 +1039,8 @@ export default function FacturasView({ db, tenantId, economias }) {
       {editando && (
         <FacturaForm
           inicial={editando}
+          ingresosAcademia={ingresosAcademia}
+          facturas={facturas}
           economias={economias}
           clientesPrevios={clientesPrevios}
           fiscal={fiscalCompleto}
