@@ -24,6 +24,6 @@ try {
 export const db = getFirestore(app);
 export const auth = getAuth(app);
 export const functions = getFunctions(app);
-export const leerTicketIA = httpsCallable(functions, "leerTicketIA");
+export const leerTicketIA = httpsCallable(functions, "leerTicketIA", { timeout: 65000 });
 export const actualizarVentasAhora = httpsCallable(functions, "actualizarVentasAhora", { timeout: 180000 });
 export const storage = getStorage(app);

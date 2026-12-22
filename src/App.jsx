@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { MiJornadaVista } from "./miJornada.jsx";
 import { db, auth, storage, leerTicketIA, actualizarVentasAhora } from "./firebase";
 import { pdfVentas } from "./pdfVentas";
+import { prepararFoto, abrirPdf, recortarTexto, fotoDePdf, leerTextoSinIA, aFormulario, leerConReintento } from "./lectorTickets";
 import { lineasDeProshop, lineasDeClases } from "./ventasApps";
 import { clasesYaCobradas, textoClaseCobrada } from "./clasesCobradas";
 import FacturasView from "./Facturas";
@@ -995,53 +996,10 @@ function ResumenView({ transacciones: transaccionesProp, presupuestos, metas, ve
 
 /* ------------------------- Escanear ticket (OCR) -------------------------- */
 
-// Interpreta el texto bruto reconocido en la foto del ticket y saca
-// un importe, una fecha y una descripción razonables. No es perfecto:
-// el usuario siempre revisa y corrige antes de guardar.
-function extraerDatosTicket(texto) {
-  const lineas = texto.split("\n").map((l) => l.trim()).filter(Boolean);
-  const regexImporte = /(\d{1,4}[.,]\d{2})/g;
-
-  // Importe: prioriza la línea que contiene "total"; si no, coge el
-  // número más alto de todo el ticket (suele ser el total, no una unidad)
-  let importe = null;
-  const lineaTotal = lineas.find((l) => /total/i.test(l));
-  if (lineaTotal) {
-    const m = [...lineaTotal.matchAll(regexImporte)];
-    if (m.length) importe = m[m.length - 1][1].replace(",", ".");
-  }
-  if (!importe) {
-    const todos = [...texto.matchAll(regexImporte)].map((m) => parseFloat(m[1].replace(",", ".")));
-    if (todos.length) importe = Math.max(...todos).toFixed(2);
-  }
-
-  // Fecha: formatos dd/mm/yyyy, dd-mm-yyyy, dd.mm.yy...
-  let fecha = null;
-  const mFecha = texto.match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
-  if (mFecha) {
-    let [, d, m, y] = mFecha;
-    if (y.length === 2) y = "20" + y;
-    const fechaProbable = new Date(`${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`);
-    if (!isNaN(fechaProbable) && fechaProbable <= new Date()) {
-      fecha = `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
-    }
-  }
-
-  // Descripción: primera línea con contenido real (evita líneas de solo números/símbolos)
-  const descripcion = lineas.find((l) => l.length > 3 && /[a-zA-ZÀ-ÿ]{3,}/.test(l)) || "";
-
-  return {
-    amount: importe || "",
-    date: fecha || new Date().toISOString().slice(0, 10),
-    description: descripcion.slice(0, 60),
-  };
-}
-
-function EscanearTicketModal({ onClose, onDetectado, tenantId }) {
+function EscanearTicketModal({ onClose, onDetectado, tenantId, transacciones }) {
   const [imagen, setImagen] = useState(null);
   const [nombrePdf, setNombrePdf] = useState(null);
   const [procesando, setProcesando] = useState(false);
-  const [error, setError] = useState("");
 
   // Guarda el archivo original en Storage y devuelve su ruta para enlazarlo a la transacción.
   // Si falla, devuelve el motivo (se enseña en el formulario) en vez de callarlo.
@@ -1063,65 +1021,46 @@ function EscanearTicketModal({ onClose, onDetectado, tenantId }) {
 
   const hoy = () => new Date().toISOString().slice(0, 10);
 
+  const vacio = (aviso) => ({ amount: "", date: hoy(), description: "", aviso });
+
   const procesarImagen = async (file) => {
-    setError("");
     setImagen(URL.createObjectURL(file));
     setProcesando(true);
-    // Primero se guarda el archivo (aunque luego falle la lectura automática).
-    const guardado = await guardarArchivo(file, "ticket.jpg");
+    // El archivo original se guarda mientras se lee (y se guarda aunque la lectura falle).
+    const guardando = guardarArchivo(file, "ticket.jpg");
+    let datos;
     try {
-      const imageBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(",")[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const { data } = await leerTicketIA({ imageBase64, mediaType: file.type || "image/jpeg" });
-      onDetectado({
-        amount: data?.importeTotal != null ? String(data.importeTotal) : "",
-        date: data?.fecha || hoy(),
-        description: (data?.descripcion || data?.proveedor || "").slice(0, 60),
-        proveedor: (data?.proveedor || "").slice(0, 80),
-        tipo: data?.tipo === "ingreso" ? "income" : "expense",
-        categoriaSugerida: data?.categoriaSugerida || "",
-        ivaPct: data?.ivaPct != null ? String(data.ivaPct) : "",
-        base: data?.importeBase != null ? String(data.importeBase) : "",
-        ...guardado,
-      });
+      datos = aFormulario(await leerConReintento(leerTicketIA, await prepararFoto(file)), transacciones, hoy());
     } catch (e) {
       console.warn("Error leyendo imagen con IA:", e);
-      onDetectado({ amount: "", date: hoy(), description: "", aviso: "No se ha podido leer el ticket automáticamente. Rellena los datos a mano.", ...guardado });
+      datos = vacio("El lector no ha respondido. Rellena los datos a mano o cierra y prueba otra vez en un minuto.");
     }
+    onDetectado({ ...datos, ...(await guardando) });
   };
 
-  // Lee el texto "de verdad" incrustado en un PDF digital (facturas
-  // generadas por ordenador). Si el PDF es un escaneo sin texto
-  // (foto metida dentro de un PDF), el archivo se guarda igualmente y los datos se rellenan a mano.
+  // PDF con texto: se lee el texto. Escaneado, o si en el texto no aparece el total: se lee como imagen.
   const procesarPdf = async (file) => {
-    setError("");
     setNombrePdf(file.name);
     setProcesando(true);
-    const guardado = await guardarArchivo(file, "factura.pdf");
+    const guardando = guardarArchivo(file, "factura.pdf");
+    let datos, texto = "";
     try {
-      const pdfjsLib = await import("pdfjs-dist/build/pdf");
-      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
-      const buffer = await file.arrayBuffer();
-      const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
-      let texto = "";
-      for (let i = 1; i <= Math.min(pdf.numPages, 5); i++) {
-        const pagina = await pdf.getPage(i);
-        const contenido = await pagina.getTextContent();
-        texto += contenido.items.map((it) => it.str).join(" ") + "\n";
-      }
-      if (texto.trim().length < 15) {
-        onDetectado({ amount: "", date: hoy(), description: "", aviso: "Este PDF parece un escaneo (sin texto real dentro). Rellena los datos a mano o prueba a subir una foto.", ...guardado });
-        return;
-      }
-      onDetectado({ ...extraerDatosTicket(texto), ...guardado });
+      const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
+      const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      texto = await abrirPdf(pdf);
+      let leido = texto.length >= 40 ? await leerConReintento(leerTicketIA, { texto: recortarTexto(texto) }) : null;
+      if (leido?.importeTotal == null) leido = await leerConReintento(leerTicketIA, await fotoDePdf(pdf));
+      datos = aFormulario(leido, transacciones, hoy());
     } catch (e) {
       console.warn("Error leyendo PDF:", e);
-      onDetectado({ amount: "", date: hoy(), description: "", aviso: "No se ha podido leer el PDF automáticamente. Rellena los datos a mano.", ...guardado });
+      const simple = texto ? leerTextoSinIA(texto) : null;
+      if (simple && (simple.importeTotal != null || simple.fecha)) {
+        const f = aFormulario(simple, transacciones, hoy());
+        datos = { ...f, aviso: `El lector no ha respondido: solo he podido sacar algunos datos, revísalos bien. ${f.aviso || ""}`.trim() };
+      } else datos = vacio("No se ha podido leer el PDF. Rellena los datos a mano o cierra y prueba otra vez en un minuto.");
     }
+    onDetectado({ ...datos, ...(await guardando) });
   };
 
   const procesarArchivo = (file) => {
@@ -1152,25 +1091,15 @@ function EscanearTicketModal({ onClose, onDetectado, tenantId }) {
         </div>
 
         {!imagen && !nombrePdf && (
-          <label
-            style={{
-              display: "flex", flexDirection: "column", alignItems: "center", gap: 10,
-              border: `2px dashed ${theme.border}`, borderRadius: 12, padding: "36px 16px",
-              cursor: "pointer", textAlign: "center",
-            }}
-          >
-            <Camera size={30} color={theme.accent} />
-            <span style={{ fontSize: 13, color: theme.inkSoft }}>
-              Foto/imagen de un ticket, o PDF de una factura digital
-            </span>
-            <input
-              type="file"
-              accept="image/*,application/pdf"
-              capture="environment"
-              style={{ display: "none" }}
-              onChange={(e) => procesarArchivo(e.target.files?.[0])}
-            />
-          </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {[["Hacer una foto", Camera, "image/*", true], ["Elegir foto o PDF", FileText, "image/*,application/pdf", false]].map(([nombre, Icono, acepta, camara]) => (
+              <label key={nombre} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, border: `2px dashed ${theme.border}`, borderRadius: 12, padding: "22px 16px", cursor: "pointer", fontSize: 14, fontWeight: 600, color: theme.ink }}>
+                <Icono size={22} color={theme.accent} /> {nombre}
+                <input type="file" accept={acepta} {...(camara ? { capture: "environment" } : {})} style={{ display: "none" }} onChange={(e) => procesarArchivo(e.target.files?.[0])} />
+              </label>
+            ))}
+            <div style={{ fontSize: 12, color: theme.inkSoft, textAlign: "center" }}>Con buena luz, el ticket estirado y que se vea entero, con el total.</div>
+          </div>
         )}
 
         {imagen && (
@@ -1195,9 +1124,6 @@ function EscanearTicketModal({ onClose, onDetectado, tenantId }) {
           </div>
         )}
 
-        {error && (
-          <div style={{ fontSize: 13, color: theme.danger, marginTop: 10 }}>{error}</div>
-        )}
       </div>
     </div>
   );
@@ -2397,6 +2323,7 @@ function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, on
       {showScan && (
         <EscanearTicketModal
           tenantId={tenantId}
+          transacciones={transacciones.filter((t) => entidadDeTx(t) === "jmcf")}
           onClose={() => setShowScan(false)}
           onDetectado={(datos) => {
             setDatosDetectados({ ...datos, entidad: "jmcf" }); // los tickets escaneados van siempre a JMCF
