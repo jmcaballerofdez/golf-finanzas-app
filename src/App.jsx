@@ -6105,7 +6105,7 @@ function PanelVentas({ flat, entidad }) {
 /* ------------------------------- Bonus (solo superadmin) -------------------------------
    Bonus del Director-Gerente: porcentaje sobre lo que cada familia de ventas supera al año anterior,
    sobre el Total con IVA del TPV de Golf Ciudad Real (ventas_gcr). Se lee en tiempo real: cada vez
-   que la importación diaria (21:00, o «Actualizar ahora» en Ventas) escribe, esta pantalla se recalcula.
+   que la lectura de Golfmanager (cada 15 minutos, o «Actualizar ahora» en Ventas) escribe, esta pantalla se recalcula.
    Es información solo para el superadmin: no se mezcla con informes ni con el PDF del panel de ventas. */
 const BN_FAMILIAS = [
   { id: "gfs", nombre: "Green fees", es: (f, s) => s.startsWith("GFS") },
@@ -6678,7 +6678,7 @@ function VentasGCRView({ tenantId, esSuper = false }) {
     setError("");
   };
 
-  // Lanza ahora la importación de Drive (la misma que corre a las 21:00) y vuelve a leer el histórico.
+  // Lee ahora las ventas de Golfmanager (lo mismo que se hace solo cada 15 minutos) y vuelve a leer el histórico.
   const actualizarAhora = async () => {
     if (actualizando) return;
     setError("");
@@ -6687,9 +6687,9 @@ function VentasGCRView({ tenantId, esSuper = false }) {
     try {
       await actualizarVentasAhora();
       await cargar();
-      setResultado("Ventas actualizadas desde el último informe de Drive.");
+      setResultado("Ventas actualizadas desde Golfmanager.");
     } catch (e) {
-      setError("No se pudo actualizar ahora: " + (e && e.message ? e.message : "error desconocido") + ". Comprueba que el informe de hoy está en la carpeta «Ventas diarias» de Drive.");
+      setError("No se pudo actualizar ahora: " + (e && e.message ? e.message : "error desconocido") + ". Las ventas guardadas no se han tocado. Prueba otra vez en unos minutos.");
     }
     setActualizando(false);
   };
