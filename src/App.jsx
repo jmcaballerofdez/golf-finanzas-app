@@ -2673,6 +2673,12 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     }
     return f;
   };
+  // Otros ingresos de 2025 (subvenciones, donaciones e indemnizaciones): están en el PyG pero no en el TPV. En 2026 esos ingresos sí
+  // cuentan (recibos y facturas), así que sin ellos la comparación haría parecer que 2026 mejora más de lo que mejora.
+  const conOtros25 = gasPyG && !P.excIng && !filas.some((f) => f.tipo === "ingreso" && f.eb && f.fuente === "Transacciones");
+  const ingAnual25 = conOtros25 ? PRESUP_2026.filter((x) => x.t === "i" && x.c.some((k) => /^7[47]/.test(k))).reduce((t, x) => t + x.e25, 0) : 0;
+  const otros25 = conOtros25 ? jtR(ingAnual25 * fracAnio(dA, hA)) : 0;
+  tot.ingA = jtR(tot.ingA + otros25);
   if (gasPyG) { tot.gasA = jtR(gasAnual25 * fracAnio(dA, hA)); tot.resA = jtR(tot.ingA - tot.gasA); }
   const hayAnt = comp && tot.ingA > 0, hayAntGas = comp && tot.gasA > 0;
   const cmpLabel = !comp ? "" : P.comparar === "anioant" ? "año anterior" : "periodo anterior";
@@ -2692,9 +2698,12 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   };
   const esTPV = (f) => f.fuente === "TPV";
   const catsIng = agrupar("ingreso", (f) => f.cat).filter((x) => x.a !== 0 || x.b !== 0);
-  const catsGas = agrupar("gasto", (f) => f.cat).filter((x) => x.a !== 0 || x.b !== 0);
-  const proveedores = agrupar("gasto", (f) => f.prov).filter((x) => x.a > 0);
-  const ventasFam = agrupar("ingreso", (f) => f.cat, esTPV);
+  const catsGas = agrupar("gasto", (f) => f.cat).filter((x) => x.a !== 0 || (x.b !== 0 && !gasPyG));
+  // Mismo proveedor escrito con otra puntuación ("E.S ATALAYA" y "E.S. ATALAYA"): se junta con la primera forma.
+  const provs = {};
+  const nomProv = (n) => { const k = vgNorm(n).replace(/[^a-z0-9]/g, ""); return k ? (provs[k] = provs[k] || String(n).trim()) : ""; };
+  const proveedores = agrupar("gasto", (f) => nomProv(f.prov)).filter((x) => x.a > 0);
+  const ventasFam = agrupar("ingreso", (f) => f.cat, esTPV).filter((x) => x.a !== 0 || x.b !== 0);
   const ventasSub = agrupar("ingreso", (f) => `${f.cat} · ${f.sub}`, esTPV);
   const productos = agrupar("ingreso", (f) => f.desc, esTPV);
   const hayTPV = filas.some((f) => f.ea && esTPV(f));
@@ -2721,7 +2730,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     r.res = jtR(r.ing - r.gas);
     return r;
   });
-  const aPyG = (arr) => { if (gasPyG) arr.forEach((r) => { r.gasA = jtR(gasAnual25 * fracAnio(desplazar(r.from), desplazar(r.to))); }); return arr; };
+  const aPyG = (arr) => { if (gasPyG) arr.forEach((r) => { r.ingA = jtR(r.ingA + ingAnual25 * fracAnio(desplazar(r.from), desplazar(r.to))); r.gasA = jtR(gasAnual25 * fracAnio(desplazar(r.from), desplazar(r.to))); }); return arr; };
   const mensual = aPyG(porTramo(tramosGraf));
   const tramos = P.segmento === "total" ? [] : aPyG(porTramo(jtSegmentos(dI, hI, P.segmento)));
 
@@ -2773,7 +2782,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   }
 
   return {
-    todo, sinNomina, bombeo,
+    todo, sinNomina, bombeo, otros25,
     ppto,
     socios, bajaSocios,
     gasPyG, P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
@@ -3099,7 +3108,7 @@ async function jtPDF(D, sec, meta) {
     bloque("INGRESOS", D.tot.ing, D.tot.ingA, P0.ing, conB && D.tot.ingA > 0, P0.ok);
     bloque("GASTOS", D.tot.gas, D.tot.gasA, P0.gas, conBG, P0.ok);
     doc.setFont("helvetica", "italic"); doc.setFontSize(7.8); jtColor(doc, JT_C.gris);
-    doc.text(doc.splitTextToSize(`${D.todo ? `Incluye todos los ingresos y gastos del club${D.bombeo ? ", también la cuota extraordinaria de bombeo, que no estaba en el presupuesto ni existió el año anterior" : ""}. ` : "Sin la cuota extraordinaria de bombeo. "}${D.sinNomina.length ? `Falta por incluir la nómina y la Seguridad Social de ${D.sinNomina.join(" y ")}: el resultado definitivo será menor. ` : ""}${D.gasPyG ? "Gastos de 2025: cuenta de Pérdidas y Ganancias de 2025 (año completo repartido por meses, sin amortizaciones ni provisiones). " : ""}${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
+    doc.text(doc.splitTextToSize(`${D.todo ? `Incluye todos los ingresos y gastos del club${D.bombeo ? ", también la cuota extraordinaria de bombeo, que no estaba en el presupuesto ni existió el año anterior" : ""}. ` : "Sin la cuota extraordinaria de bombeo. "}${D.sinNomina.length ? `Falta por incluir la nómina y la Seguridad Social de ${D.sinNomina.join(" y ")}: el resultado definitivo será menor. ` : ""}${D.otros25 ? `Los ingresos de 2025 suman a las ventas ${jtEur0(D.otros25)} de subvenciones, donaciones e indemnizaciones de ese año, según Pérdidas y Ganancias. ` : ""}${D.gasPyG ? "Gastos de 2025: cuenta de Pérdidas y Ganancias de 2025 (año completo repartido por meses, sin amortizaciones ni provisiones). " : ""}${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
   }
 
   // ---------- Evolución de socios ----------
@@ -3142,7 +3151,7 @@ async function jtPDF(D, sec, meta) {
     if (bj) {
       const mesDe = (x) => JT_MES_LARGO[Number(x.ym.slice(5, 7)) - 1];
       const ant = ss.slice(bj.i - 1).filter((x) => x.a > 0 && x.b > 0), estable = comp && ant.length > 1 && Math.abs(ant[ant.length - 1].b - ant[0].b) <= 4;
-      const texto = `Hasta ${mesDe(bj.antes)} el club mantenía ${bj.antes.a} socios${comp && bj.antes.b ? (bj.antes.a === bj.antes.b ? `, los mismos que en ${yB}` : `, frente a ${bj.antes.b} en ${yB}`) : ""}. En ${JT_MES_LARGO[Number(JT_MES_BOMBEO.slice(5)) - 1]} se cobró la cuota extraordinaria aprobada en asamblea para renovar el sistema de bombeo, y desde entonces la cifra ha bajado a ${bj.ult.a}: ${bj.dif} menos en ${mesDe(bj.ult)}.${estable ? ` En ${yB} no hubo una caída así en esos mismos meses (de ${ant[0].b} a ${ant[ant.length - 1].b}), por lo que el descenso no es de temporada y se relaciona con la cuota extraordinaria.` : " El descenso coincide con esa cuota extraordinaria."}${bj.menos > 0 ? ` Supone ${jtEur0(bj.menos)} menos al mes en cuotas ordinarias.` : ""}`;
+      const texto = `Hasta ${mesDe(bj.antes)} el club mantenía ${bj.antes.a} socios${comp && bj.antes.b ? (bj.antes.a === bj.antes.b ? `, los mismos que en ${yB}` : `, frente a ${bj.antes.b} en ${yB}`) : ""}. En ${JT_MES_LARGO[Number(JT_MES_BOMBEO.slice(5)) - 1]} se cobró la cuota extraordinaria aprobada en asamblea para renovar el sistema de bombeo, y desde entonces la cifra ha bajado a ${bj.ult.a}: en ${mesDe(bj.ult)} hay ${bj.dif} menos que en ${mesDe(bj.antes)}.${estable ? ` En ${yB} no hubo una caída así en esos mismos meses (de ${ant[0].b} a ${ant[ant.length - 1].b}), por lo que el descenso no es de temporada y se relaciona con la cuota extraordinaria.` : " El descenso coincide con esa cuota extraordinaria."}${bj.menos > 0 ? ` Supone ${jtEur0(bj.menos)} menos al mes en cuotas ordinarias.` : ""}`;
       const yB2 = doc.lastAutoTable.finalY + 26;
       doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text(`POR QUÉ BAJAN LOS SOCIOS DESDE ${JT_MES_LARGO[Number(JT_MES_BOMBEO.slice(5)) - 1].toUpperCase()}`, xc, yB2);
       doc.setFont("times", "normal"); doc.setFontSize(11); jtColor(doc, JT_C.tinta);
@@ -3194,7 +3203,7 @@ async function jtPDF(D, sec, meta) {
     const topCat = (key, n) => {
       const tot2 = {};
       D.tramos.forEach((t) => Object.entries(t[key]).forEach(([c, v]) => { tot2[c] = (tot2[c] || 0) + v; }));
-      return Object.entries(tot2).sort((a, b) => b[1] - a[1]).slice(0, n).map((x) => x[0]);
+      return Object.entries(tot2).filter((x) => jtR(x[1]) !== 0).sort((a, b) => b[1] - a[1]).slice(0, n).map((x) => x[0]);
     };
     const ci = topCat("cats", D.todo ? 12 : 5), cg2 = topCat("catsG", D.todo ? 16 : 6);
     const muchas = ci.length + cg2.length > 14; // con todas las partidas, letra algo menor para que quepa en una página
