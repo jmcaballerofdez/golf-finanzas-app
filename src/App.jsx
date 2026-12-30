@@ -2566,11 +2566,6 @@ function jtSegmentos(dI, hI, modo) {
 // Alcance del informe: "todo" = todos los ingresos y gastos del club (con la cuota extra de bombeo y restauración);
 // "ordinario" = solo la actividad ordinaria, sin esas partidas. Pro Shop, clases Pro y material usado no son del club: no entran en ninguno.
 // Cuota extraordinaria de socios para el nuevo bombeo (aprobada en asamblea): en "todo" sale en su propia línea.
-// La tienda del gerente no sale con su nombre comercial en el informe, pero su gasto cuenta y se indica la relación:
-// es dinero del club pagado a una empresa vinculada a la gerencia y la Junta tiene que poder verlo.
-const JT_VINCULADO = "Empresa vinculada a la gerencia";
-const jtEsVinculado = (prov) => /shop ?golf/.test(vgNorm(prov));
-const jtSinMarca = (txt) => String(txt || "").replace(/shop ?golf/gi, "").replace(/\s{2,}/g, " ").trim();
 const JT_CAT_BOMBEO = "Cuota extraordinaria de bombeo";
 const JT_MES_BOMBEO = "2026-10"; // mes en que se cobró a los socios
 const jtEsExtraBombeo = (...txt) => /bombeo|cuota extra/.test(vgNorm(txt.join(" ")));
@@ -2640,8 +2635,8 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     if (esIng && normTx(t.category).trim() === "ventas campo" && cob[d.slice(0, 7)] && d <= cob[d.slice(0, 7)]) return; // ya está en el TPV
     meter({
       d, ym: d.slice(0, 7), tipo: esIng ? "ingreso" : "gasto", fuente: "Transacciones", mm: false,
-      cat: esIng ? catIng(t.category, t.subcategory, t.description) : String(t.category || "Sin categoría"), sub: t.subcategory || "", prov: !esIng && jtEsVinculado(t.proveedor) ? JT_VINCULADO : t.proveedor || "",
-      desc: jtSinMarca(t.description), imp: Number(t.amount || 0), cuenta: t.cuenta || "", factura: t.num_factura || "", cant: null,
+      cat: esIng ? catIng(t.category, t.subcategory, t.description) : String(t.category || "Sin categoría"), sub: t.subcategory || "", prov: t.proveedor || "",
+      desc: t.description || "", imp: Number(t.amount || 0), cuenta: t.cuenta || "", factura: t.num_factura || "", cant: null,
     });
   });
   // Nóminas de 2026 que ya están en la app (resúmenes de la gestoría) pero aún no se han cargado como gasto del club.
