@@ -60,6 +60,18 @@ const fechaIso = (d, m, a) => {
   return aa > 2000 && f.getUTCMonth() === mm - 1 && f.getUTCDate() === dd ? f.toISOString().slice(0, 10) : "";
 };
 
+// Fecha de la plantilla del club: los valores que hay justo debajo de DIA, MES y AÑO.
+export function reciboFecha(filas) {
+  const debajo = (re) => {
+    for (let f = 0; f < (filas || []).length; f++) {
+      const c = (filas[f] || []).findIndex((v) => re.test(sinTildes(limpio(v))));
+      if (c >= 0) return limpio((filas[f + 1] || [])[c]);
+    }
+    return "";
+  };
+  return fechaIso(debajo(/^dia$/), debajo(/^mes$/), debajo(/^ano$/));
+}
+
 // filas: matriz de la hoja (header:1). Devuelve los datos del recibo, o null si la hoja no parece un recibo.
 export function reciboParsear(filas) {
   const celdas = [];
@@ -70,12 +82,8 @@ export function reciboParsear(filas) {
   if (!cantidad && !pagador) return null;
 
   const num = busca(/n\s*[°ºo.]*\s*(\d+)\s*\/\s*(\d{4})/i);
-  // Fecha: los valores que hay justo debajo de DIA, MES y AÑO
-  const debajo = (re) => {
-    const cab = celdas.find((x) => re.test(sinTildes(x.t)));
-    return cab ? limpio((filas[cab.f + 1] || [])[cab.c]) : "";
-  };
-  const fecha = fechaIso(debajo(/^dia$/), debajo(/^mes$/), debajo(/^ano$/));
+  const fecha = reciboFecha(filas);
+  const esFactura = celdas.some((x) => /^factura\b/i.test(x.t)); // misma plantilla, pero titulada FACTURA
   const quien = pagador ? limpio(pagador[1].replace(/[,\s]*\b(?:con\s+)?(?:C\.?\s?I\.?\s?F\.?|N\.?\s?I\.?\s?F\.?|D\.?N\.?I\.?)\s*:?\s*[A-Z]?-?\d{6,}.*$/i, "")).replace(/[,\s]+$/, "") : "";
   const con = busca(/en concepto de\s+(.+)/i);
   const concepto = con
@@ -88,7 +96,8 @@ export function reciboParsear(filas) {
   const banco = celdas.some((x) => /^c\/banco\s*:?\s*[A-Z]{2}\d/i.test(x.t));
 
   return {
-    numero: num ? Number(num[1]) : null,
+    clase: esFactura ? "factura" : "recibo",
+    numero: num ? (esFactura ? `${num[1]}/${num[2]}` : Number(num[1])) : null,
     anio: num ? Number(num[2]) : fecha ? Number(fecha.slice(0, 4)) : null,
     fecha, pagador: quien, concepto, importe,
     noCuadra: letras != null && importe != null && Math.abs(letras - importe) >= 1 ? letras : null, // importe en letra distinto del importe en cifra
@@ -119,12 +128,20 @@ export function reciboInvitadosEnVentas(r, lineas) {
   return [...Object.values(grupos), total].some((v) => Math.abs(v - r.invitados.importe) < 0.01) ? r.invitados.importe : 0;
 }
 
-// Ingresos del club apuntados de otra forma que podrían ser el mismo cobro: mismo importe y menos de 60 días de diferencia.
+// Origen de los ingresos subidos con archivo: llevan cuenta contable y cuentan en el PyG de 2026.
+export const ORIGENES_INGRESO = ["recibos", "facturas_ingreso"];
+const palabras = (s) => sinTildes(s).replace(/[^a-z0-9]+/g, " ").split(" ").filter((p) => p.length > 2);
+export const mismoPagador = (a, b) => { const y = new Set(palabras(b)); return palabras(a).slice(0, 2).some((p) => y.has(p)); };
+
+// Ingresos del club que podrían ser el mismo cobro: mismo importe y menos de 60 días de diferencia.
+// Entre recibos y facturas subidos se exige además el mismo pagador (muchos patrocinios tienen importes iguales).
 export function reciboParecidas(r, transacciones, aFecha) {
   if (!r.importe || !r.fecha) return [];
   const f = Date.parse(`${r.fecha}T12:00:00Z`);
-  return (transacciones || []).filter((t) => t.type === "income" && t.origen !== "recibos" && !String(t.id).startsWith("academia-")
-    && [r.importe, reciboCuentaComoIngreso(r)].some((v) => Math.abs(Number(t.amount || 0) - v) < 0.01)
+  const propio = r.clase === "factura" ? "facturas_ingreso" : "recibos";
+  return (transacciones || []).filter((t) => t.type === "income" && t.origen !== propio && !String(t.id).startsWith("academia-")
+    && (!ORIGENES_INGRESO.includes(t.origen) || mismoPagador(r.pagador, t.proveedor))
+    && [r.importe, reciboCuentaComoIngreso(r)].some((v) => [t.amount, t.importe_recibo, t.importe_factura].some((x) => x != null && Math.abs(Number(x) - v) < 0.01))
     && Math.abs(aFecha(t.date).getTime() - f) < 60 * 86400000);
 }
 
