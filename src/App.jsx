@@ -2562,12 +2562,15 @@ function jtSegmentos(dI, hI, modo) {
 
 // Lee de Firestore los meses de ventas del TPV que hacen falta (el periodo y su comparación).
 // Actividad propia de José (Pro Shop y clases Pro): no entra nunca en el informe de la Junta del club.
-// Cuota extraordinaria de socios para el nuevo bombeo (aprobada en asamblea): no se compara ni cuenta como ingreso del informe.
+// Alcance del informe: "todo" = todos los ingresos y gastos del club (con la cuota extra de bombeo, restauración y material usado);
+// "ordinario" = solo la actividad ordinaria, sin esas partidas. Pro Shop y clases Pro no son del club: no entran en ninguno.
+// Cuota extraordinaria de socios para el nuevo bombeo (aprobada en asamblea): en "todo" sale en su propia línea.
+const JT_CAT_BOMBEO = "Cuota extraordinaria de bombeo";
 const jtEsExtraBombeo = (...txt) => /bombeo|cuota extra/.test(vgNorm(txt.join(" ")));
-// Familias del TPV que no entran en el informe de la Junta: restauración y material usado.
+// Familias del TPV que solo entran con el alcance "todo": restauración y material usado.
 const jtEsAjena = (...txt) => /restauraci|material usado/.test(vgNorm(txt.join(" ")));
 const jtEsPropia = (...txt) => /pro ?shop|shopgolf|clases? pro|academia pro|plan profesional|avanzado a/.test(vgNorm(txt.join(" ")));
-async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
+async function jtCargarVentas(tenantId, col, desde, hasta, comparar, alcance) {
   const ids = new Set();
   const dI = jtIso(desde), hI = jtIso(hasta);
   let a = dI;
@@ -2584,11 +2587,11 @@ async function jtCargarVentas(tenantId, col, desde, hasta, comparar) {
       return s.exists() ? s.data().lineas || [] : [];
     } catch (e) { return []; }
   }));
-  return trozos.flat().filter((l) => !jtEsPropia(l.f, l.s, l.p) && !jtEsExtraBombeo(l.f, l.s, l.p) && !jtEsAjena(l.f, l.s));
+  return trozos.flat().filter((l) => !jtEsPropia(l.f, l.s, l.p) && (alcance === "todo" || (!jtEsExtraBombeo(l.f, l.s, l.p) && !jtEsAjena(l.f, l.s))));
 }
 
 function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
-  const P = { segmento: "total", comparar: "anioant", filtroIng: null, filtroGas: null, topProv: 15, ...(params || {}) };
+  const P = { segmento: "total", comparar: "anioant", alcance: "todo", excIng: null, excGas: null, topProv: 15, ...(params || {}) };
   const dI = jtIso(desde), hI = jtIso(hasta);
   const nDias = vgDiasEntre(dI, hI) + 1;
   const desplazar = (iso) => (P.comparar === "anioant" ? vgAnioAnt(iso) : P.comparar === "anterior" ? vgAdd(iso, -nDias) : iso);
@@ -2601,14 +2604,15 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     const f = l.m ? finMes(ym) : l.d;
     if (!cob[ym] || f > cob[ym]) cob[ym] = f;
   });
-  const catIng = jtCatIng;
+  const todo = P.alcance === "todo";
+  const catIng = (cat, ...resto) => (jtEsExtraBombeo(cat, ...resto) ? JT_CAT_BOMBEO : jtCatIng(cat));
   const dentro = (f, a, b) => (f.mm ? f.d >= a && finMes(f.ym) <= b : f.d >= a && f.d <= b);
   const mensualesFuera = new Set();
 
   const filas = [];
   const meter = (f) => {
-    if (f.tipo === "ingreso" && P.filtroIng && !P.filtroIng.has(f.cat)) return;
-    if (f.tipo === "gasto" && P.filtroGas && !P.filtroGas.has(f.cat)) return;
+    if (f.tipo === "ingreso" && P.excIng && P.excIng.has(f.cat)) return;
+    if (f.tipo === "gasto" && P.excGas && P.excGas.has(f.cat)) return;
     f.ea = dentro(f, dI, hI);
     f.eb = comp && dentro(f, dA, hA);
     if (!f.ea && !f.eb) {
@@ -2620,19 +2624,30 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   transacciones.forEach((t) => {
     const d = jtIso(aFecha(t.date));
     if (!d) return;
-    if (jtEsPropia(t.category, t.subcategory, t.negocio, t.proveedor)) return;
-    if (t.type === "income" && (jtEsExtraBombeo(t.category, t.subcategory, t.description) || jtEsAjena(t.category, t.subcategory))) return;
+    // Un gasto apuntado al club es gasto del club, sea quien sea el proveedor.
+    if (!(todo && t.type === "expense") && jtEsPropia(t.category, t.subcategory, t.negocio, t.proveedor)) return;
+    if (!todo && t.type === "income" && (jtEsExtraBombeo(t.category, t.subcategory, t.description) || jtEsAjena(t.category, t.subcategory))) return;
     const esIng = t.type === "income";
     if (esIng && normTx(t.category).trim() === "ventas campo" && cob[d.slice(0, 7)] && d <= cob[d.slice(0, 7)]) return; // ya está en el TPV
     meter({
       d, ym: d.slice(0, 7), tipo: esIng ? "ingreso" : "gasto", fuente: "Transacciones", mm: false,
-      cat: esIng ? catIng(t.category) : String(t.category || "Sin categoría"), sub: t.subcategory || "", prov: t.proveedor || "",
+      cat: esIng ? catIng(t.category, t.subcategory, t.description) : String(t.category || "Sin categoría"), sub: t.subcategory || "", prov: t.proveedor || "",
       desc: t.description || "", imp: Number(t.amount || 0), cuenta: t.cuenta || "", factura: t.num_factura || "", cant: null,
     });
   });
+  // Nóminas de 2026 que ya están en la app (resúmenes de la gestoría) pero aún no se han cargado como gasto del club.
+  const conNomina = new Set(transacciones.filter((t) => t.type === "expense" && (t.origen === "nominas" || normTx(t.category) === "sueldos y salarios")).map((t) => jtIso(aFecha(t.date)).slice(0, 7)));
+  PYG_NOMINAS_2026.forEach((x) => {
+    const d = vgFinMes(2026, x.m), ym = d.slice(0, 7);
+    if (conNomina.has(ym)) return;
+    conNomina.add(ym);
+    const comun = { d, ym, tipo: "gasto", fuente: "Transacciones", mm: false, sub: "", factura: "", cant: null };
+    meter({ ...comun, cat: "Sueldos y salarios", prov: "Nóminas", desc: `Nóminas de ${JT_MES_LARGO[x.m - 1]} 2026 (${x.n} trabajadores)`, imp: x.bruto, cuenta: "64000000" });
+    meter({ ...comun, cat: "Seguridad Social", prov: "Seguridad Social (TGSS)", desc: `Seguridad Social a cargo de la empresa, ${JT_MES_LARGO[x.m - 1]} 2026`, imp: x.ss, cuenta: "64200000" });
+  });
   ventas.forEach((l) => {
     meter({
-      d: l.d, ym: l.d.slice(0, 7), tipo: "ingreso", fuente: "TPV", mm: !!l.m, cat: catIng(l.f), sub: l.s || "", prov: "", desc: l.p || "",
+      d: l.d, ym: l.d.slice(0, 7), tipo: "ingreso", fuente: "TPV", mm: !!l.m, cat: catIng(l.f, l.s, l.p), sub: l.s || "", prov: "", desc: l.p || "",
       imp: Number(l.t || 0), cuenta: "", factura: "", cant: Number(l.c || 0),
     });
   });
@@ -2716,8 +2731,12 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   if (comp && !hayAntGas && tot.gas > 0) notas.push(`No hay gastos del ${cmpLabel} cargados en la aplicación, así que no se comparan los gastos ni el resultado.`);
   if (mensualesFuera.size) notas.push(`Hay ventas del TPV que solo existen como total mensual (${[...mensualesFuera].sort().join(", ")}); solo se incluyen cuando el tramo abarca el mes entero.`);
   if (!hayTPV) notas.push("No hay ventas del TPV cargadas en este periodo: los ingresos son solo los registrados en Transacciones.");
-  if (P.filtroIng) notas.push(`Informe filtrado. Ingresos incluidos: ${[...P.filtroIng].join(", ") || "ninguno"}.`);
-  if (P.filtroGas) notas.push(`Informe filtrado. Gastos incluidos: ${[...P.filtroGas].join(", ") || "ninguno"}.`);
+  if (P.excIng) notas.push(`Informe filtrado. Ingresos no incluidos: ${[...P.excIng].join(", ")}.`);
+  if (P.excGas) notas.push(`Informe filtrado. Gastos no incluidos: ${[...P.excGas].join(", ")}.`);
+  // Meses de 2026 del periodo sin nómina: el gasto está incompleto y el resultado sale mejor de lo que es.
+  const sinNomina = jtSegmentos(dI, hI, "mes").filter((s) => s.from.slice(0, 4) === "2026" && s.from <= hoyIso && !conNomina.has(s.from.slice(0, 7))).map((s) => JT_MES_LARGO[Number(s.from.slice(5, 7)) - 1]);
+  if (sinNomina.length) notas.push(`Falta por incluir la nómina y la Seguridad Social de: ${sinNomina.join(", ")}. El resultado definitivo será menor.`);
+  const bombeo = jtR(filas.filter((f) => f.ea && f.cat === JT_CAT_BOMBEO).reduce((s, f) => s + f.imp, 0));
   if (tramos.some((t) => t.parcial)) notas.push("Los tramos de los extremos son parciales: empiezan o acaban dentro del periodo elegido.");
 
   // Evolución de socios: cuotas mensuales sociales cobradas cada mes (sin la cuota extra de bombeo)
@@ -2739,6 +2758,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   }
 
   return {
+    todo, sinNomina, bombeo,
     ppto,
     socios,
     gasPyG, P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
@@ -3021,17 +3041,22 @@ async function jtPDF(D, sec, meta) {
     const res = D.tot.res, resB = D.tot.resA, resP = P0.ing - P0.gas;
     const cuerpo = [
       [{ content: "Ingresos", styles: { fontStyle: "bold" } }, jtEur0(D.tot.ing), conB ? jtEur0(D.tot.ingA) : "—", dv(D.tot.ing, D.tot.ingA, conB && D.tot.ingA > 0), P0.ok ? jtEur0(P0.ing) : "—", dv(D.tot.ing, P0.ing, P0.ok && P0.ing > 0)],
+      ...(D.bombeo ? [[
+        { content: "Cuota bombeo", styles: { textColor: JT_C.gris } }, jtEur0(D.bombeo), "—", "—", "—", "—",
+      ], [
+        { content: "Resto", styles: { textColor: JT_C.gris } }, jtEur0(D.tot.ing - D.bombeo), conB ? jtEur0(D.tot.ingA) : "—", dv(D.tot.ing - D.bombeo, D.tot.ingA, conB && D.tot.ingA > 0), P0.ok ? jtEur0(P0.ing) : "—", dv(D.tot.ing - D.bombeo, P0.ing, P0.ok && P0.ing > 0),
+      ]] : []),
       [{ content: "Gastos", styles: { fontStyle: "bold" } }, jtEur0(D.tot.gas), conBG ? jtEur0(D.tot.gasA) : "—", dv(D.tot.gas, D.tot.gasA, conBG), P0.ok ? jtEur0(P0.gas) : "—", dv(D.tot.gas, P0.gas, P0.ok && P0.gas > 0)],
       [{ content: "Resultado", styles: { fontStyle: "bold" } }, jtEur0(res), conB && conBG ? jtEur0(resB) : "—", conB && conBG ? sg(res - resB) : "—", P0.ok ? jtEur0(resP) : "—", P0.ok ? sg(res - resP) : "—"],
     ];
     autoTable(doc, {
       ...tablaBase, ...ganchoLibro, startY: y0, head: [["", yA, yB, `Dif. vs ${yB}`, "Presupuesto", "Dif. vs presup."]], body: cuerpo,
-      columnStyles: { 0: { cellWidth: 62 }, 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
+      columnStyles: { 0: { cellWidth: 72 }, 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
       didParseCell: (d) => {
         cabDer(d);
         if (d.section === "body" && (d.column.index === 3 || d.column.index === 5)) {
           const t = String(d.cell.raw);
-          const gasto = d.row.index === 1;
+          const gasto = d.row.raw[0].content === "Gastos";
           if (t.startsWith("+")) d.cell.styles.textColor = gasto ? JT_C.arcilla : JT_C.bosque; else if (t.startsWith("-")) d.cell.styles.textColor = gasto ? JT_C.bosque : JT_C.arcilla;
         }
       },
@@ -3053,7 +3078,7 @@ async function jtPDF(D, sec, meta) {
     bloque("INGRESOS", D.tot.ing, D.tot.ingA, P0.ing, conB && D.tot.ingA > 0, P0.ok);
     bloque("GASTOS", D.tot.gas, D.tot.gasA, P0.gas, conBG, P0.ok);
     doc.setFont("helvetica", "italic"); doc.setFontSize(7.8); jtColor(doc, JT_C.gris);
-    doc.text(doc.splitTextToSize(`Sin la cuota extraordinaria de bombeo. ${D.gasPyG ? "Gastos de 2025: cuenta de Pérdidas y Ganancias de 2025 (año completo repartido por meses, sin amortizaciones ni provisiones). " : ""}${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
+    doc.text(doc.splitTextToSize(`${D.todo ? `Incluye todos los ingresos y gastos del club${D.bombeo ? ", también la cuota extraordinaria de bombeo, que no estaba en el presupuesto ni existió el año anterior" : ""}. ` : "Sin la cuota extraordinaria de bombeo. "}${D.sinNomina.length ? `Falta por incluir la nómina y la Seguridad Social de ${D.sinNomina.join(" y ")}: el resultado definitivo será menor. ` : ""}${D.gasPyG ? "Gastos de 2025: cuenta de Pérdidas y Ganancias de 2025 (año completo repartido por meses, sin amortizaciones ni provisiones). " : ""}${P0.ok ? "El presupuesto 2026 se reparte por meses y no incluye amortizaciones ni provisiones. " : "El presupuesto solo se muestra para periodos dentro de 2026. "}Una diferencia negativa en gastos es un ahorro.`, wc), xc, yy + 2);
   }
 
   // ---------- Evolución de socios ----------
@@ -3068,7 +3093,7 @@ async function jtPDF(D, sec, meta) {
     const k = [
       ["MEDIA MENSUAL DE SOCIOS", String(mA), comp && mB ? `${sg(mA - mB)} vs ${yB} (${mB})` : "", colVar(mA - mB, false)],
       ["ÚLTIMO MES COBRADO", String(ult.a), comp && ult.b ? `${sg(ult.a - ult.b)} vs mismo mes de ${yB} (${ult.b})` : ult.label, colVar(ult.a - ult.b, false)],
-      ["EN EL PERIODO", `${prim.a} → ${ult.a}`, `${sg(ult.a - prim.a)} entre ${prim.label} y ${ult.label}`, colVar(ult.a - prim.a, false)],
+      ["EN EL PERIODO", `${prim.a} a ${ult.a}`, `${sg(ult.a - prim.a)} entre ${prim.label} y ${ult.label}`, colVar(ult.a - prim.a, false)],
     ];
     const wK = wc / 3;
     k.forEach((c, i) => {
@@ -3140,16 +3165,17 @@ async function jtPDF(D, sec, meta) {
       D.tramos.forEach((t) => Object.entries(t[key]).forEach(([c, v]) => { tot2[c] = (tot2[c] || 0) + v; }));
       return Object.entries(tot2).sort((a, b) => b[1] - a[1]).slice(0, n).map((x) => x[0]);
     };
-    const ci = topCat("cats", 5), cg2 = topCat("catsG", 6);
+    const ci = topCat("cats", D.todo ? 12 : 5), cg2 = topCat("catsG", D.todo ? 16 : 6);
+    const muchas = ci.length + cg2.length > 14; // con todas las partidas, letra algo menor para que quepa en una página
     trozos.forEach((tr, idx) => {
       const y0 = pagina(idx === 0 ? sig() : "", idx === 0 ? `El periodo ${nombreSeg}` : "El periodo (cont.)", idx === 0 ? "Cada columna es un tramo del periodo. El resultado es ingresos menos gastos del tramo." : "");
       const cab = ["", ...tr.map((t) => t.label)];
       const fila = (nombre, f, estilo) => [{ content: nombre, styles: estilo || {} }, ...tr.map((t) => ({ content: f(t), styles: estilo || {} }))];
       const cuerpo = [
         fila("Ingresos", (t) => jtEur0(t.ing), { fontStyle: "bold" }),
-        ...ci.map((c) => fila(`   ${c}`, (t) => (t.cats[c] ? jtEur0(t.cats[c]) : "—"), { textColor: JT_C.gris, fontSize: 7.8 })),
+        ...ci.map((c) => fila(`   ${c}`, (t) => (t.cats[c] ? jtEur0(t.cats[c]) : "—"), { textColor: JT_C.gris, fontSize: muchas ? 7.2 : 7.8 })),
         fila("Gastos", (t) => jtEur0(t.gas), { fontStyle: "bold" }),
-        ...cg2.map((c) => fila(`   ${c}`, (t) => (t.catsG[c] ? jtEur0(t.catsG[c]) : "—"), { textColor: JT_C.gris, fontSize: 7.8 })),
+        ...cg2.map((c) => fila(`   ${c}`, (t) => (t.catsG[c] ? jtEur0(t.catsG[c]) : "—"), { textColor: JT_C.gris, fontSize: muchas ? 7.2 : 7.8 })),
         fila("Resultado", (t) => jtEur0(t.res), { fontStyle: "bold" }),
         fila("Margen", (t) => (t.ing > 0 ? jtP1((t.res / t.ing) * 100) : "—"), { textColor: JT_C.gris }),
       ];
@@ -3159,6 +3185,7 @@ async function jtPDF(D, sec, meta) {
       }
       autoTable(doc, {
         ...tablaBase, ...ganchoLibro, startY: y0, head: [cab], body: cuerpo,
+        ...(muchas ? { styles: { ...tablaBase.styles, fontSize: 7.4, cellPadding: { top: 2.3, bottom: 2.3, left: 3, right: 3 } } } : {}),
         columnStyles: { 0: { cellWidth: 130 }, ...Object.fromEntries(tr.map((_, i) => [i + 1, { halign: "right" }])) },
         didParseCell: (d) => {
           cabDer(d);
@@ -3177,7 +3204,8 @@ async function jtPDF(D, sec, meta) {
   const paginaCats = (titulo, intro, cats, total, hayAnt, invertir) => {
     const y0 = pagina(sig(), titulo, intro);
     if (!cats.length) { doc.setFont("times", "italic"); doc.setFontSize(12); jtColor(doc, JT_C.gris); doc.text("No hay datos en este periodo.", xc, y0 + 10); return; }
-    const top = cats.slice(0, 9), resto = cats.slice(9);
+    const max = D.todo ? 21 : 9; // con el alcance "todo" salen todas las partidas, sin agrupar
+    const top = cats.slice(0, max), resto = cats.slice(max);
     const items = resto.length ? [...top, { k: `Otras (${resto.length})`, a: jtR(resto.reduce((s, x) => s + x.a, 0)), b: jtR(resto.reduce((s, x) => s + x.b, 0)) }] : top;
     jtBanda(doc, xc, y0, wc, items, total);
     const maxV = Math.max(1, ...items.map((i) => i.a));
@@ -3208,12 +3236,15 @@ async function jtPDF(D, sec, meta) {
   // ---------- Proveedores ----------
   if (sec.proveedores && D.proveedores.length) {
     const top = D.proveedores.slice(0, D.P.topProv);
-    const y0 = pagina(sig(), "Proveedores", `Los ${top.length} proveedores con más gasto concentran el ${D.tot.gas > 0 ? ((top.reduce((s, p) => s + p.a, 0) / D.tot.gas) * 100).toFixed(0) : 0} % del total.`);
+    const intro = top.length === D.proveedores.length ? `Los ${top.length} proveedores del periodo, de mayor a menor gasto.` : `Los ${top.length} proveedores con más gasto concentran el ${D.tot.gas > 0 ? ((top.reduce((s, p) => s + p.a, 0) / D.tot.gas) * 100).toFixed(0) : 0} % del total.`;
     const maxP = Math.max(1, ...top.map((p) => p.a));
+    for (let ini = 0; ini < top.length; ini += 25) {
+    const y0 = pagina(ini ? "" : sig(), ini ? "Proveedores (cont.)" : "Proveedores", ini ? "" : intro);
+    const hoja = top.slice(ini, ini + 25);
     autoTable(doc, {
       ...tablaBase, ...ganchoLibro, startY: y0,
       head: [["", "FACT.", "IMPORTE", "% GASTO", ""]],
-      body: top.map((p, i) => [`${String(i + 1).padStart(2, "0")}  ${p.k}`, String(p.n), jtEur(p.a), D.tot.gas > 0 ? jtP1((p.a / D.tot.gas) * 100) : "—", ""]),
+      body: hoja.map((p, i) => [`${String(ini + i + 1).padStart(2, "0")}  ${p.k}`, String(p.n), jtEur(p.a), D.tot.gas > 0 ? jtP1((p.a / D.tot.gas) * 100) : "—", ""]),
       styles: { ...tablaBase.styles, fontSize: top.length > 15 ? 7.8 : 8.5, cellPadding: { top: top.length > 15 ? 3.3 : 4.2, bottom: top.length > 15 ? 3.3 : 4.2, left: 4, right: 4 } },
       columnStyles: { 0: { cellWidth: 190 }, 1: { halign: "right", cellWidth: 36 }, 2: { halign: "right", cellWidth: 78 }, 3: { halign: "right", cellWidth: 54 }, 4: { cellWidth: "auto" } },
       didParseCell: cabDer,
@@ -3221,10 +3252,11 @@ async function jtPDF(D, sec, meta) {
         ganchoLibro.didDrawCell(d);
         if (d.section === "body" && d.column.index === 4) {
           jtRelleno(doc, JT_C.medio);
-          doc.rect(d.cell.x + 8, d.cell.y + d.cell.height / 2 - 2.5, Math.max(1.5, ((d.cell.width - 8) * top[d.row.index].a) / maxP), 5, "F");
+          doc.rect(d.cell.x + 8, d.cell.y + d.cell.height / 2 - 2.5, Math.max(1.5, ((d.cell.width - 8) * Math.max(0, hoja[d.row.index].a)) / maxP), 5, "F");
         }
       },
     });
+    }
   }
 
   // ---------- Ventas del TPV ----------
@@ -3450,15 +3482,15 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
   const [generando, setGenerando] = useState(null); // "excel" | "pdf" | "junta-pdf" | "junta-excel" | null
   const [error, setError] = useState("");
   const [jc, setJc] = useState(() => {
-    const base = { v: 3, per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 15, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, comparativa: true, socios: true, evolgas: true, gastos: true, ingresos: true, tramos: true, proveedores: true, ventas: true, notas: false } };
-    try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta_v2") || "null"); return g ? (g.v === 3 ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : { ...base, ...g, v: 3, sec: base.sec }) : base; } catch (e) { return base; }
+    const base = { v: 4, alcance: "todo", per: "ytdant", d1: "", d2: "", segmento: "mes", comparar: "anioant", topProv: 999, titulo: "Informe para la Junta Directiva", comentario: "", firma: "El Director-Gerente", excIng: [], excGas: [], sec: { resumen: true, comparativa: true, socios: true, evolgas: true, gastos: true, ingresos: true, tramos: true, proveedores: true, ventas: true, notas: false } };
+    try { const g = JSON.parse(localStorage.getItem("golfb_informe_junta_v2") || "null"); return g ? (g.v === 4 ? { ...base, ...g, sec: { ...base.sec, ...(g.sec || {}) } } : { ...base, ...g, v: 4, alcance: "todo", topProv: 999, ...(g.v === 3 ? { sec: { ...base.sec, ...(g.sec || {}) } } : { sec: base.sec }) }) : base; } catch (e) { return base; }
   });
   useEffect(() => { try { localStorage.setItem("golfb_informe_junta_v2", JSON.stringify(jc)); } catch (e) { /* sin almacenamiento: no pasa nada */ } }, [jc]);
   const catsJunta = useMemo(() => {
-    const ing = new Set(JT_FAMILIAS_TPV_NOMBRES), gas = new Set();
-    transacciones.forEach((t) => { if (t.type === "income") ing.add(jtCatIng(t.category)); else gas.add(String(t.category || "Sin categoría")); });
+    const ing = new Set([...JT_FAMILIAS_TPV_NOMBRES, ...(jc.alcance === "todo" ? [JT_CAT_BOMBEO] : [])]), gas = new Set();
+    transacciones.forEach((t) => { if (t.type === "income") ing.add(jtEsExtraBombeo(t.category, t.subcategory, t.description) ? JT_CAT_BOMBEO : jtCatIng(t.category)); else gas.add(String(t.category || "Sin categoría")); });
     return { ing: [...ing].sort((a, b) => a.localeCompare(b)), gas: [...gas].sort((a, b) => a.localeCompare(b)) };
-  }, [transacciones]);
+  }, [transacciones, jc.alcance]);
 
   const { desde, hasta } = useMemo(() => calcularRango(preset, desdeManual, hastaManual), [preset, desdeManual, hastaManual]);
 
@@ -3571,13 +3603,13 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
     setError(""); setGenerando(`junta-${formato}`);
     try {
       if (!perJ.ok) { setError("Elige un periodo válido para el informe de la Junta (la fecha de fin no puede ser anterior a la de inicio)."); setGenerando(null); return; }
-      const ventas = await jtCargarVentas(tenantId, "ventas_gcr", perJ.desde, perJ.hasta, jc.comparar);
+      const ventas = await jtCargarVentas(tenantId, "ventas_gcr", perJ.desde, perJ.hasta, jc.comparar, jc.alcance);
       const D = jtConstruir({
         transacciones, ventas, desde: perJ.desde, hasta: perJ.hasta,
         params: {
-          segmento: jc.segmento, comparar: jc.comparar, topProv: Number(jc.topProv) || 15,
-          filtroIng: jc.excIng.length ? new Set(catsJunta.ing.filter((c) => !jc.excIng.includes(c))) : null,
-          filtroGas: jc.excGas.length ? new Set(catsJunta.gas.filter((c) => !jc.excGas.includes(c))) : null,
+          alcance: jc.alcance, segmento: jc.segmento, comparar: jc.comparar, topProv: Number(jc.topProv) || 15,
+          excIng: jc.excIng.length ? new Set(jc.excIng) : null,
+          excGas: jc.excGas.length ? new Set(jc.excGas) : null,
         },
       });
       const meta = { club: "Golf Ciudad Real C.D.", titulo: (jc.titulo || "").trim() || "Informe para la Junta Directiva", comentario: jc.comentario, firma: jc.firma };
@@ -3623,6 +3655,12 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12, marginBottom: 12 }}>
+            <label style={rotuloJ}>Qué ingresos y gastos entran
+              <select style={campoJ} value={jc.alcance} onChange={(e) => setJc({ ...jc, alcance: e.target.value })}>
+                <option value="todo">Todos (con la cuota extra de bombeo)</option>
+                <option value="ordinario">Solo actividad ordinaria</option>
+              </select>
+            </label>
             <label style={rotuloJ}>Segmentar el periodo
               <select style={campoJ} value={jc.segmento} onChange={(e) => setJc({ ...jc, segmento: e.target.value })}>
                 {JT_SEGMENTOS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
@@ -3636,6 +3674,7 @@ function InformesView({ transacciones, ventasProshop, tenantId, entidad, negocio
             <label style={rotuloJ}>Proveedores a mostrar
               <select style={campoJ} value={jc.topProv} onChange={(e) => setJc({ ...jc, topProv: e.target.value })}>
                 {[5, 10, 15, 20, 25].map((n) => <option key={n} value={n}>{n}</option>)}
+                <option value={999}>Todos</option>
               </select>
             </label>
             <label style={rotuloJ}>Título del informe
