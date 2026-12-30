@@ -7,6 +7,7 @@ import { lineasDeProshop, lineasDeClases } from "./ventasApps";
 import { clasesYaCobradas, textoClaseCobrada } from "./clasesCobradas";
 import FacturasView from "./Facturas";
 import ProveedoresAuto from "./ProveedoresAuto";
+import RecibosIngresos from "./RecibosIngresos";
 import { provParsear, provATransaccion, provConciliar, provCorreccion, provClave } from "./proveedores";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
 import {
@@ -2007,7 +2008,8 @@ function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, on
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
         <div style={{ fontWeight: 700, fontSize: 18, color: theme.ink }}>Transacciones</div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          {entidad === "club" && <RecibosIngresos theme={theme} fmtEUR={fmtEUR} tenantId={tenantId} transacciones={transacciones} aFecha={aFecha} />}
           <button
             onClick={() => setShowImportar(true)}
             className="rounded-md"
@@ -2099,7 +2101,7 @@ function TransaccionesView({ transacciones, onAdd, onAddVarios, onActualizar, on
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>
             <tr style={{ borderBottom: `1px solid ${theme.border}` }}>
-              {["Fecha", "Categoría", "Proveedor", "Descripción", "Tipo", "Importe", "Destino", ...(entidad === "jmcf" ? ["Pago"] : []), "Archivo", ""].map((h) => (
+              {["Fecha", "Categoría", "Proveedor / pagador", "Descripción", "Tipo", "Importe", "Destino", ...(entidad === "jmcf" ? ["Pago"] : []), "Archivo", ""].map((h) => (
                 <th
                   key={h}
                   style={{
@@ -4987,6 +4989,8 @@ function pygDerivar2026(transacciones) {
   const mesesConNomina = new Set(tx.filter((t) => t.origen === "nominas").map((t) => aFecha(t.date).getMonth() + 1));
   const nominasEmb = PYG_NOMINAS_2026.filter((x) => !mesesConNomina.has(x.m)); // solo los meses cuyas nóminas aún no se han cargado
   if (!tx.length && !PYG_NOMINAS_2026.length) return null;
+  // Recibos de ingresos subidos (torneos, patrocinios, alquileres…): los únicos ingresos de 2026 que llevan cuenta contable.
+  const recibos = (transacciones || []).filter((t) => t.origen === "recibos" && t.type === "income" && t.cuenta && aFecha(t.date).getFullYear() === 2026);
   const porCuenta = {};
   let corte = null;
   tx.forEach((t) => {
@@ -4997,8 +5001,9 @@ function pygDerivar2026(transacciones) {
   const sumSS = nominasEmb.reduce((a, x) => a + x.ss, 0);
   if (sumBruto) porCuenta["64000000"] = (porCuenta["64000000"] || 0) + sumBruto;
   if (sumSS) porCuenta["64200000"] = (porCuenta["64200000"] || 0) + sumSS;
+  recibos.forEach((t) => { porCuenta[t.cuenta] = (porCuenta[t.cuenta] || 0) - Number(t.amount || 0); }); // en negativo: abajo se cambia el signo de todo
   if (!corte) corte = new Date(2026, PYG_NOMINAS_2026[PYG_NOMINAS_2026.length - 1].m, 0);
-  const idGrupo = (c) => (c.startsWith("60") ? "aprov" : c.startsWith("64") ? "personal" : c.startsWith("68") ? "amort" : c.startsWith("66") ? "fin" : "otrosgas");
+  const idGrupo = (c) => (c.startsWith("74") ? "otrosing" : c.startsWith("7") ? "cifra" : c.startsWith("60") ? "aprov" : c.startsWith("64") ? "personal" : c.startsWith("68") ? "amort" : c.startsWith("66") ? "fin" : "otrosgas");
   const grupos = {};
   Object.entries(porCuenta).forEach(([c, v]) => {
     const g = (grupos[idGrupo(c)] = grupos[idGrupo(c)] || { id: idGrupo(c), total: 0, cuentas: [] });
@@ -5071,7 +5076,7 @@ function PygView({ entidad, transacciones }) {
   const th = { textAlign: "right", padding: "8px 12px", fontSize: 12, color: theme.inkSoft, borderBottom: `1px solid ${theme.border}`, whiteSpace: "nowrap" };
   const td = { padding: "8px 12px", fontSize: 13, color: theme.ink, borderBottom: `1px solid ${theme.border}`, textAlign: "right", whiteSpace: "nowrap" };
   const colorDelta = (d) => (Math.abs(d) < 0.005 ? theme.inkSoft : d > 0 ? theme.success : theme.danger);
-  const etiquetaAnio = (a) => (a === 2026 && d2026 ? `2026 (hasta ${d2026.corte.slice(0, 5)}, proveedores y nóminas ene-oct)` : String(a));
+  const etiquetaAnio = (a) => (a === 2026 && d2026 ? `2026 (hasta ${d2026.corte.slice(0, 5)}, proveedores, nóminas y recibos de ingresos)` : String(a));
   const selAnio = (valor, set, lista = PYG_ANIOS) => (
     <select style={ctl} value={valor} onChange={(e) => set(Number(e.target.value))}>
       {lista.slice().reverse().map((a) => <option key={a} value={a}>{etiquetaAnio(a)}</option>)}
@@ -5156,7 +5161,7 @@ function PygView({ entidad, transacciones }) {
   Object.keys(todas).sort().forEach((c) => opciones.push({ v: c, t: todas[c], g: "Partidas" }));
   const valorEv = (a) => (partida.startsWith("g:") ? pygTotal(a, partida.slice(2)) : pygCuenta(a, partida));
   const esGastoEv = partida.startsWith("g:") ? ["aprov", "personal", "otrosgas", "amort"].includes(partida.slice(2)) : /^6/.test(partida);
-  const aniosEv = d2026 && esGastoEv ? [...PYG_ANIOS, 2026] : PYG_ANIOS;
+  const aniosEv = d2026 && (esGastoEv || (["74000000", "g:otrosing"].includes(partida) && valorEv(2026))) ? [...PYG_ANIOS, 2026] : PYG_ANIOS;
   const serieEv = aniosEv.map((a) => ({ anio: a === 2026 ? "2026*" : String(a), valor: Math.round(valorEv(a) * 100) / 100 }));
   const nombreEv = opciones.find((o) => o.v === partida)?.t.replace("▸ ", "") || "";
   const atajos = [["Cuotas de socios", "70500003"], ["Green fees", "70000001"], ["Sueldos", "64000000"], ["Electricidad", "62800003"], ["Reparaciones", "62200000"], ["Subvenciones", "74000000"]];
@@ -5298,7 +5303,7 @@ function PygView({ entidad, transacciones }) {
           </Card>
           {hay2026 && (
             <div style={{ background: "#FBF3E0", color: "#7A5B14", padding: 10, borderRadius: 10, fontSize: 12.5 }}>
-              2026 solo incluye las facturas de proveedores importadas hasta el {d2026.corte} y las nóminas de enero a octubre: no tiene renting, seguros ni ingresos, y los años completos suman todo el ejercicio. Compara con cuidado: sirve para partidas concretas (electricidad, gasóleo, reparaciones, fitosanitarios…), no para el resultado.
+              2026 solo incluye las facturas de proveedores importadas hasta el {d2026.corte} y las nóminas de enero a octubre: no tiene renting ni seguros, y de los ingresos solo están los recibos subidos (torneos, patrocinios, alquileres…), sin cuotas, green fees ni el resto de ventas. Los años completos suman todo el ejercicio. Compara con cuidado: sirve para partidas concretas (electricidad, gasóleo, reparaciones, fitosanitarios…), no para el resultado.
             </div>
           )}
           <div style={{ fontSize: 12, color: theme.inkSoft }}>
@@ -5318,7 +5323,7 @@ function PygView({ entidad, transacciones }) {
         const pctAnio = Math.min(100, (((hoy - new Date(2026, 0, 1)) / 86400000) / 365) * 100);
         const fila = (x, i) => {
           const r = realLinea(x);
-          const sinDatos = x.t === "i" || (!x.c.some((c) => real[c] !== undefined));
+          const sinDatos = (x.t === "i" && !x.c.includes("74000000")) || !x.c.some((c) => real[c] !== undefined); // de los ingresos, solo los recibos tienen dato real aquí
           const pct = x.p26 ? (r / x.p26) * 100 : null;
           const col = x.t === "g" && pct !== null && pct > pctAnio + 10 ? theme.danger : theme.ink;
           return (
@@ -5377,7 +5382,7 @@ function PygView({ entidad, transacciones }) {
               </table>
             </div>
             <div style={{ fontSize: 12, color: theme.inkSoft }}>
-              Hoy llevamos el {pctAnio.toFixed(0)} % del año. El real 2026 solo incluye facturas de proveedores importadas y nóminas de enero a octubre; faltan seguros, renting, amortizaciones y todos los ingresos, así que las partidas sin datos aparecen con «—». En rojo, gastos que ya superan el avance del año en más de 10 puntos.
+              Hoy llevamos el {pctAnio.toFixed(0)} % del año. El real 2026 solo incluye facturas de proveedores importadas y nóminas de enero a octubre; en «Subvenciones, donaciones y otros ingresos» cuentan los recibos subidos de torneos y patrocinios. Faltan seguros, renting, amortizaciones y el resto de ingresos, así que las partidas sin datos aparecen con «—». En rojo, gastos que ya superan el avance del año en más de 10 puntos.
             </div>
           </div>
         );
@@ -5432,7 +5437,7 @@ function PygView({ entidad, transacciones }) {
       )}
 
       <div style={{ fontSize: 11.5, color: theme.inkSoft, marginTop: 14, lineHeight: 1.5 }}>
-        {d2026 ? `* 2026 incluye facturas de proveedores importadas hasta el ${d2026.corte} y nóminas de enero a octubre. ` : ""}Fuente: PyG de la gestoría (listados de feb. 2022 a feb. 2026). De cada año se usa su presentación más reciente: los datos de 2022 y 2023 vienen reformulados en el PyG del año siguiente, con pequeñas diferencias respecto a la primera presentación.
+        {d2026 ? `* 2026 incluye facturas de proveedores importadas hasta el ${d2026.corte} y nóminas de enero a octubre; de los ingresos, solo los recibos subidos. ` : ""}Fuente: PyG de la gestoría (listados de feb. 2022 a feb. 2026). De cada año se usa su presentación más reciente: los datos de 2022 y 2023 vienen reformulados en el PyG del año siguiente, con pequeñas diferencias respecto a la primera presentación.
       </div>
     </div>
   );
