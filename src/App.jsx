@@ -9,6 +9,7 @@ import FacturasView from "./Facturas";
 import ProveedoresAuto from "./ProveedoresAuto";
 import RecibosIngresos from "./RecibosIngresos";
 import { ORIGENES_INGRESO } from "./recibos";
+import { limpiarPartidas } from "./partidas";
 import { provParsear, provATransaccion, provConciliar, provCorreccion, provClave } from "./proveedores";
 import { ref, uploadBytes, getDownloadURL, getBlob, deleteObject } from "firebase/storage";
 import {
@@ -7699,6 +7700,7 @@ function App() {
     () => todasTransacciones.filter((t) => entidadDeTx(t) === entidad && (negocioActivo === "todo" || negocioDeTx(t) === negocioActivo)),
     [todasTransacciones, entidad, negocioActivo]
   );
+  const transaccionesPartidas = useMemo(() => limpiarPartidas(transaccionesVista), [transaccionesVista]); // para Resumen e Informes
   const ventasProshopVista = entidad === "jmcf" && (negocioActivo === "todo" || negocioActivo === "proshop") ? ventasProshop : []; // el Proshop es de JMCF
   const presupuestosVista = useMemo(() => presupuestos.filter((p) => (p.entidad || "club") === entidad), [presupuestos, entidad]);
   const metasVista = useMemo(() => metas.filter((m) => (m.entidad || "club") === entidad), [metas, entidad]);
@@ -7859,7 +7861,7 @@ function App() {
         )}
         {active === "resumen" && (
           <ResumenView
-            transacciones={transaccionesVista}
+            transacciones={transaccionesPartidas}
             presupuestos={presupuestosVista}
             metas={metasVista}
             ventasProshop={ventasProshopVista}
@@ -7874,7 +7876,7 @@ function App() {
           <TransaccionesView transacciones={transaccionesVista} onAdd={handleAddTransaccion} onAddVarios={handleAddVarios} onActualizar={handleActualizarTransaccion} onActualizarVarios={handleActualizarVarios} categorias={categorias || CATEGORIAS_DEFECTO} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} onCambiarDestino={handleCambiarDestino} onCambiarPago={handleCambiarPago} onBorrar={handleBorrarTransaccion} ingresosAcademia={ingresosAcademia} />
         )}
         {active === "informes" && (
-          <InformesView transacciones={transaccionesVista} ventasProshop={ventasProshopVista} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} />
+          <InformesView transacciones={transaccionesPartidas} ventasProshop={ventasProshopVista} tenantId={tenantId} entidad={entidad} negocio={negocioActivo} />
         )}
         {active === "ventas_gcr" && <VentasGCRView tenantId={tenantId} esSuper={role === "superadmin"} ventasProshop={ventasProshop} ingresosAcademia={ingresosAcademia} />}
         {active === "pyg" && <PygView entidad={entidad} transacciones={transaccionesVista} />}
