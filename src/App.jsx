@@ -2566,6 +2566,7 @@ function jtSegmentos(dI, hI, modo) {
 // "ordinario" = solo la actividad ordinaria, sin esas partidas. Pro Shop y clases Pro no son del club: no entran en ninguno.
 // Cuota extraordinaria de socios para el nuevo bombeo (aprobada en asamblea): en "todo" sale en su propia línea.
 const JT_CAT_BOMBEO = "Cuota extraordinaria de bombeo";
+const JT_MES_BOMBEO = "2026-10"; // mes en que se cobró a los socios
 const jtEsExtraBombeo = (...txt) => /bombeo|cuota extra/.test(vgNorm(txt.join(" ")));
 // Familias del TPV que solo entran con el alcance "todo": restauración y material usado.
 const jtEsAjena = (...txt) => /restauraci|material usado/.test(vgNorm(txt.join(" ")));
@@ -2608,6 +2609,8 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   const catIng = (cat, ...resto) => (jtEsExtraBombeo(cat, ...resto) ? JT_CAT_BOMBEO : jtCatIng(cat));
   const dentro = (f, a, b) => (f.mm ? f.d >= a && finMes(f.ym) <= b : f.d >= a && f.d <= b);
   const mensualesFuera = new Set();
+  // La nómina se fecha el último día del mes: si el informe acaba unos días antes (desde el día 20), cuenta igualmente en ese mes.
+  const diaNomina = (d) => (d > hI && d.slice(0, 7) === hI.slice(0, 7) && Number(hI.slice(8, 10)) >= 20 ? hI : d);
 
   const filas = [];
   const meter = (f) => {
@@ -2622,7 +2625,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
     filas.push(f);
   };
   transacciones.forEach((t) => {
-    const d = jtIso(aFecha(t.date));
+    const dia = jtIso(aFecha(t.date)), d = dia && t.origen === "nominas" ? diaNomina(dia) : dia;
     if (!d) return;
     // Un gasto apuntado al club es gasto del club, sea quien sea el proveedor.
     if (!(todo && t.type === "expense") && jtEsPropia(t.category, t.subcategory, t.negocio, t.proveedor)) return;
@@ -2638,7 +2641,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   // Nóminas de 2026 que ya están en la app (resúmenes de la gestoría) pero aún no se han cargado como gasto del club.
   const conNomina = new Set(transacciones.filter((t) => t.type === "expense" && (t.origen === "nominas" || normTx(t.category) === "sueldos y salarios")).map((t) => jtIso(aFecha(t.date)).slice(0, 7)));
   PYG_NOMINAS_2026.forEach((x) => {
-    const d = vgFinMes(2026, x.m), ym = d.slice(0, 7);
+    const d = diaNomina(vgFinMes(2026, x.m)), ym = d.slice(0, 7);
     if (conNomina.has(ym)) return;
     conNomina.add(ym);
     const comun = { d, ym, tipo: "gasto", fuente: "Transacciones", mm: false, sub: "", factura: "", cant: null };
@@ -2734,7 +2737,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   if (P.excIng) notas.push(`Informe filtrado. Ingresos no incluidos: ${[...P.excIng].join(", ")}.`);
   if (P.excGas) notas.push(`Informe filtrado. Gastos no incluidos: ${[...P.excGas].join(", ")}.`);
   // Meses de 2026 del periodo sin nómina: el gasto está incompleto y el resultado sale mejor de lo que es.
-  const sinNomina = jtSegmentos(dI, hI, "mes").filter((s) => s.from.slice(0, 4) === "2026" && s.from <= hoyIso && !conNomina.has(s.from.slice(0, 7))).map((s) => JT_MES_LARGO[Number(s.from.slice(5, 7)) - 1]);
+  const sinNomina = jtSegmentos(dI, hI, "mes").filter((s) => s.from.slice(0, 4) === "2026" && s.from <= hoyIso && !(P.excGas && P.excGas.has("Sueldos y salarios")) && !filas.some((f) => f.ea && f.cat === "Sueldos y salarios" && f.ym === s.from.slice(0, 7))).map((s) => JT_MES_LARGO[Number(s.from.slice(5, 7)) - 1]);
   if (sinNomina.length) notas.push(`Falta por incluir la nómina y la Seguridad Social de: ${sinNomina.join(", ")}. El resultado definitivo será menor.`);
   const bombeo = jtR(filas.filter((f) => f.ea && f.cat === JT_CAT_BOMBEO).reduce((s, f) => s + f.imp, 0));
   if (tramos.some((t) => t.parcial)) notas.push("Los tramos de los extremos son parciales: empiezan o acaban dentro del periodo elegido.");
@@ -2742,7 +2745,18 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   // Evolución de socios: cuotas mensuales sociales cobradas cada mes (sin la cuota extra de bombeo)
   const esCuotaSocio = (l) => vgNorm(l.f).trim() === "cuotas" && /mensual/.test(vgNorm(l.s)) && !/bombeo|extra/.test(vgNorm(`${l.s} ${l.p}`));
   const nCuotas = (a, b) => Math.round(ventas.filter((l) => esCuotaSocio(l) && l.d >= a && l.d <= b).reduce((t, l) => t + Number(l.c || 0), 0));
-  const socios = jtSegmentos(dI, hI, "mes").map((sg) => ({ label: sg.label, parcial: sg.parcial, a: nCuotas(sg.from, sg.to), b: comp ? nCuotas(desplazar(sg.from), desplazar(sg.to)) : 0 }));
+  const socios = jtSegmentos(dI, hI, "mes").map((sg) => ({ ym: sg.from.slice(0, 7), label: sg.label, parcial: sg.parcial, a: nCuotas(sg.from, sg.to), b: comp ? nCuotas(desplazar(sg.from), desplazar(sg.to)) : 0 }));
+
+  // Bajada de socios desde que se cobró la cuota extra de bombeo: se compara el mes anterior al cobro con el último mes cobrado.
+  let bajaSocios = null;
+  {
+    const i = socios.findIndex((x) => x.ym === JT_MES_BOMBEO), conDatos = socios.filter((x) => x.a > 0);
+    const antes = i > 0 ? socios[i - 1] : null, ult = conDatos[conDatos.length - 1];
+    if (antes && antes.a > 0 && ult && ult.ym >= JT_MES_BOMBEO && ult.a < antes.a) {
+      const cuotas = (ym) => jtR(ventas.filter((l) => esCuotaSocio(l) && l.d.slice(0, 7) === ym).reduce((t, l) => t + Number(l.t || 0), 0));
+      bajaSocios = { i, antes, ult, dif: antes.a - ult.a, menos: jtR(cuotas(antes.ym) - cuotas(ult.ym)) };
+    }
+  }
 
   // Presupuesto 2026 repartido por meses sobre el periodo (sin amortizaciones, provisiones ni fondo de indemnización, que no son gasto de caja)
   let ppto = { ok: false, ing: 0, gas: 0 };
@@ -2760,7 +2774,7 @@ function jtConstruir({ transacciones, ventas, desde, hasta, params }) {
   return {
     todo, sinNomina, bombeo,
     ppto,
-    socios,
+    socios, bajaSocios,
     gasPyG, P, dI, hI, dA, hA, comp, cmpLabel, tot, hayAnt, hayAntGas, hayTPV, catsIng, catsGas, proveedores, ventasFam, ventasSub, productos,
     mensual, tramos, notas, filas, nTx: filas.filter((f) => f.ea && f.fuente === "Transacciones").length, nTPV: filas.filter((f) => f.ea && esTPV(f)).length,
   };
@@ -2834,7 +2848,8 @@ function jtGrafico(doc, x, y, w, h, tramos, opciones) {
 }
 
 // Gráfico de líneas con el eje ajustado al rango de los datos (para ver cambios pequeños, como el nº de socios)
-function jtLineas(doc, x, y, w, h, pts, series) {
+// marca (opcional): { i, texto } dibuja una línea vertical con rótulo en el punto i.
+function jtLineas(doc, x, y, w, h, pts, series, marca) {
   const vals = pts.flatMap((p) => series.map((s2) => p[s2.clave] || 0)).filter((v) => v > 0);
   if (!vals.length) return;
   const lo0 = Math.min(...vals), hi0 = Math.max(...vals);
@@ -2850,6 +2865,11 @@ function jtLineas(doc, x, y, w, h, pts, series) {
   }
   const n = Math.max(1, pts.length), gw = pw / n;
   const X = (i) => px + gw * i + gw / 2, Y = (v) => py + ph - (ph * (v - lo)) / (hi - lo);
+  if (marca) {
+    const mx = px + gw * marca.i;
+    jtTrazo(doc, JT_C.arcilla, 0.8); doc.setLineDashPattern([3, 2.5], 0); doc.line(mx, py, mx, py + ph); doc.setLineDashPattern([], 0);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.arcilla); doc.text(marca.texto, mx + 5, py + 5);
+  }
   series.slice().reverse().forEach((s2) => {
     jtTrazo(doc, s2.color, s2.grosor || 1.8);
     let prev = null;
@@ -3104,7 +3124,8 @@ async function jtPDF(D, sec, meta) {
     const yG = y0 + 92;
     doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text("SOCIOS MES A MES", xc, yG);
     jtLeyenda(doc, xc + wc - (comp ? 120 : 60), yG, [{ nombre: yA, color: JT_C.bosque, marca: true }, ...(comp ? [{ nombre: yB, color: JT_C.arcilla, marca: true }] : [])]);
-    jtLineas(doc, xc, yG + 12, wc, 190, ss, [{ clave: "a", color: JT_C.bosque, etiquetas: true }, ...(comp ? [{ clave: "b", color: JT_C.arcilla, grosor: 1.4 }] : [])]);
+    const bj = D.bajaSocios, hG = bj ? 150 : 190; // con la explicación, el gráfico es algo más bajo para que quepa
+    jtLineas(doc, xc, yG + 12, wc, hG, ss, [{ clave: "a", color: JT_C.bosque, etiquetas: true }, ...(comp ? [{ clave: "b", color: JT_C.arcilla, grosor: 1.4 }] : [])], bj ? { i: bj.i, texto: "Cuota extra de bombeo" } : null);
     const cab = ["", ...ss.map((x) => x.label)];
     const cuerpo = [[{ content: yA, styles: { fontStyle: "bold" } }, ...ss.map((x) => (x.a ? String(x.a) : "—"))]];
     if (comp) {
@@ -3112,11 +3133,20 @@ async function jtPDF(D, sec, meta) {
       cuerpo.push([{ content: "Diferencia", styles: { fontStyle: "bold" } }, ...ss.map((x) => (x.a && x.b ? sg(x.a - x.b) : "—"))]);
     }
     autoTable(doc, {
-      ...tablaBase, ...ganchoLibro, startY: yG + 222, head: [cab], body: cuerpo,
+      ...tablaBase, ...ganchoLibro, startY: yG + hG + 32, head: [cab], body: cuerpo,
       styles: { ...tablaBase.styles, fontSize: 7.8, cellPadding: { top: 3.6, bottom: 3.6, left: 2, right: 2 } },
       columnStyles: { 0: { cellWidth: 58 }, ...Object.fromEntries(ss.map((_, i) => [i + 1, { halign: "right" }])) },
       didParseCell: (d) => { cabDer(d); if (d.section === "body" && d.row.index === 2 && d.column.index > 0) { const t = String(d.cell.raw); if (t.startsWith("+")) d.cell.styles.textColor = JT_C.bosque; else if (t.startsWith("-")) d.cell.styles.textColor = JT_C.arcilla; } },
     });
+    if (bj) {
+      const mesDe = (x) => JT_MES_LARGO[Number(x.ym.slice(5, 7)) - 1];
+      const ant = ss.slice(bj.i - 1).filter((x) => x.a > 0 && x.b > 0), estable = comp && ant.length > 1 && Math.abs(ant[ant.length - 1].b - ant[0].b) <= 4;
+      const texto = `Hasta ${mesDe(bj.antes)} el club mantenía ${bj.antes.a} socios${comp && bj.antes.b ? (bj.antes.a === bj.antes.b ? `, los mismos que en ${yB}` : `, frente a ${bj.antes.b} en ${yB}`) : ""}. En ${JT_MES_LARGO[Number(JT_MES_BOMBEO.slice(5)) - 1]} se cobró la cuota extraordinaria aprobada en asamblea para renovar el sistema de bombeo, y desde entonces la cifra ha bajado a ${bj.ult.a}: ${bj.dif} menos en ${mesDe(bj.ult)}.${estable ? ` En ${yB} no hubo una caída así en esos mismos meses (de ${ant[0].b} a ${ant[ant.length - 1].b}), por lo que el descenso no es de temporada y se relaciona con la cuota extraordinaria.` : " El descenso coincide con esa cuota extraordinaria."}${bj.menos > 0 ? ` Supone ${jtEur0(bj.menos)} menos al mes en cuotas ordinarias.` : ""}`;
+      const yB2 = doc.lastAutoTable.finalY + 26;
+      doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); jtColor(doc, JT_C.gris); doc.text(`POR QUÉ BAJAN LOS SOCIOS DESDE ${JT_MES_LARGO[Number(JT_MES_BOMBEO.slice(5)) - 1].toUpperCase()}`, xc, yB2);
+      doc.setFont("times", "normal"); doc.setFontSize(11); jtColor(doc, JT_C.tinta);
+      doc.text(doc.splitTextToSize(texto, wc), xc, yB2 + 16, { lineHeightFactor: 1.35 });
+    }
   }
 
   // ---------- Evolución de gastos: mismo periodo, año contra año ----------
@@ -5021,6 +5051,7 @@ const PYG_NOMINAS_2026 = [
   { m: 4, bruto: 11488.86, ss: 3061.36, n: 6 }, { m: 5, bruto: 12917.22, ss: 3915.71, n: 7 }, { m: 6, bruto: 12322.07, ss: 3731.56, n: 7 },
   { m: 7, bruto: 12608.09, ss: 3832.64, n: 7 }, { m: 8, bruto: 12584.09, ss: 3629.41, n: 7 }, { m: 9, bruto: 12308.57, ss: 3731.73, n: 7 },
   { m: 10, bruto: 11093.46, ss: 3322.82, n: 6 }, { m: 11, bruto: 10790.57, ss: 3556.82, n: 6 },
+  { m: 12, bruto: 11093.46, ss: 3322.82, n: 6 },
 ];
 
 // 2026 en curso: gastos de proveedores (facturas importadas) por cuenta contable + nóminas mensuales. No incluye seguros, renting ni ingresos.
@@ -5343,7 +5374,7 @@ function PygView({ entidad, transacciones }) {
           </Card>
           {hay2026 && (
             <div style={{ background: "#FBF3E0", color: "#7A5B14", padding: 10, borderRadius: 10, fontSize: 12.5 }}>
-              2026 solo incluye las facturas de proveedores importadas hasta el {d2026.corte} y las nóminas de enero a octubre: no tiene renting ni seguros, y de los ingresos solo están los recibos y facturas subidos (torneos, patrocinios, alquileres…), sin cuotas, green fees ni el resto de ventas. Los años completos suman todo el ejercicio. Compara con cuidado: sirve para partidas concretas (electricidad, gasóleo, reparaciones, fitosanitarios…), no para el resultado.
+              2026 solo incluye las facturas de proveedores importadas hasta el {d2026.corte} y las nóminas de enero a diciembre: no tiene renting ni seguros, y de los ingresos solo están los recibos y facturas subidos (torneos, patrocinios, alquileres…), sin cuotas, green fees ni el resto de ventas. Los años completos suman todo el ejercicio. Compara con cuidado: sirve para partidas concretas (electricidad, gasóleo, reparaciones, fitosanitarios…), no para el resultado.
             </div>
           )}
           <div style={{ fontSize: 12, color: theme.inkSoft }}>
@@ -5422,7 +5453,7 @@ function PygView({ entidad, transacciones }) {
               </table>
             </div>
             <div style={{ fontSize: 12, color: theme.inkSoft }}>
-              Hoy llevamos el {pctAnio.toFixed(0)} % del año. El real 2026 solo incluye facturas de proveedores importadas y nóminas de enero a octubre; en «Subvenciones, donaciones y otros ingresos» cuentan los recibos y facturas subidos de torneos y patrocinios. Faltan seguros, renting, amortizaciones y el resto de ingresos, así que las partidas sin datos aparecen con «—». En rojo, gastos que ya superan el avance del año en más de 10 puntos.
+              Hoy llevamos el {pctAnio.toFixed(0)} % del año. El real 2026 solo incluye facturas de proveedores importadas y nóminas de enero a diciembre; en «Subvenciones, donaciones y otros ingresos» cuentan los recibos y facturas subidos de torneos y patrocinios. Faltan seguros, renting, amortizaciones y el resto de ingresos, así que las partidas sin datos aparecen con «—». En rojo, gastos que ya superan el avance del año en más de 10 puntos.
             </div>
           </div>
         );
@@ -5477,7 +5508,7 @@ function PygView({ entidad, transacciones }) {
       )}
 
       <div style={{ fontSize: 11.5, color: theme.inkSoft, marginTop: 14, lineHeight: 1.5 }}>
-        {d2026 ? `* 2026 incluye facturas de proveedores importadas hasta el ${d2026.corte} y nóminas de enero a octubre; de los ingresos, solo los recibos y facturas subidos. ` : ""}Fuente: PyG de la gestoría (listados de feb. 2022 a feb. 2026). De cada año se usa su presentación más reciente: los datos de 2022 y 2023 vienen reformulados en el PyG del año siguiente, con pequeñas diferencias respecto a la primera presentación.
+        {d2026 ? `* 2026 incluye facturas de proveedores importadas hasta el ${d2026.corte} y nóminas de enero a diciembre; de los ingresos, solo los recibos y facturas subidos. ` : ""}Fuente: PyG de la gestoría (listados de feb. 2022 a feb. 2026). De cada año se usa su presentación más reciente: los datos de 2022 y 2023 vienen reformulados en el PyG del año siguiente, con pequeñas diferencias respecto a la primera presentación.
       </div>
     </div>
   );
