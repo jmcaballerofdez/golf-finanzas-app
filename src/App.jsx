@@ -2561,16 +2561,16 @@ function jtSegmentos(dI, hI, modo) {
 }
 
 // Lee de Firestore los meses de ventas del TPV que hacen falta (el periodo y su comparación).
-// Actividad propia de José (Pro Shop y clases Pro): no entra nunca en el informe de la Junta del club.
-// Alcance del informe: "todo" = todos los ingresos y gastos del club (con la cuota extra de bombeo, restauración y material usado);
-// "ordinario" = solo la actividad ordinaria, sin esas partidas. Pro Shop y clases Pro no son del club: no entran en ninguno.
+// Actividad ajena al club (Pro Shop, clases Pro y material usado): no entra nunca en el informe de la Junta del club.
+// Alcance del informe: "todo" = todos los ingresos y gastos del club (con la cuota extra de bombeo y restauración);
+// "ordinario" = solo la actividad ordinaria, sin esas partidas. Pro Shop, clases Pro y material usado no son del club: no entran en ninguno.
 // Cuota extraordinaria de socios para el nuevo bombeo (aprobada en asamblea): en "todo" sale en su propia línea.
 const JT_CAT_BOMBEO = "Cuota extraordinaria de bombeo";
 const JT_MES_BOMBEO = "2026-10"; // mes en que se cobró a los socios
 const jtEsExtraBombeo = (...txt) => /bombeo|cuota extra/.test(vgNorm(txt.join(" ")));
-// Familias del TPV que solo entran con el alcance "todo": restauración y material usado.
-const jtEsAjena = (...txt) => /restauraci|material usado/.test(vgNorm(txt.join(" ")));
-const jtEsPropia = (...txt) => /pro ?shop|shopgolf|clases? pro|academia pro|plan profesional|avanzado a/.test(vgNorm(txt.join(" ")));
+// Familias del TPV que solo entran con el alcance "todo": restauración.
+const jtEsAjena = (...txt) => /restauraci/.test(vgNorm(txt.join(" ")));
+const jtEsPropia = (...txt) => /pro ?shop|shopgolf|clases? pro|academia pro|plan profesional|avanzado a|material usado/.test(vgNorm(txt.join(" ")));
 async function jtCargarVentas(tenantId, col, desde, hasta, comparar, alcance) {
   const ids = new Set();
   const dI = jtIso(desde), hI = jtIso(hasta);
